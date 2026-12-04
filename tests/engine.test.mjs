@@ -168,7 +168,8 @@ test('「数字のみ」の列には、示唆・AT直撃・当選pt が入らな
 test('STORY の接頭辞は engine でも平均として入る', () => {
   const m = machine({ ats: [{ id: 'a1', trigger: 'cz', hitId: null, endScreen: null, plate: null, stories: [[5, 4, 3]], cards: [], charaIntro: [] }] });
   const r = computeResult(m, settings());
-  closeVec(item(r, 'story').logLik, [EPS, 0.51, 0.51, 0.56, 1.05, 1.05].map(Math.log));
+  // 5→4→3→1→2（設定1否定＋高設定示唆＝強2）と 5→4→3→2→1（設定5以上）の平均
+  closeVec(item(r, 'story').logLik, [EPS, 0.51, 0.51, 1.01, 1.5, 1.5].map(Math.log));
 });
 
 test('エピソード：正規化した選択率の多項。黒江チャレンジ経由・いろは・うい は集計から外れる', () => {

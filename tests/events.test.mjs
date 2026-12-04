@@ -18,7 +18,7 @@ test('マスターの件数（第3-7章）', () => {
   assert.equal(AT_END_SCREENS.length, 4); // 3種＋デフォルト
   assert.equal(PLATES.length, 6); // 銅・銀・金・花火柄・虹・なし
   assert.equal(CARDS.length, 12);
-  assert.equal(CHARA_INTROS.length, 5);
+  assert.equal(CHARA_INTROS.length, 9); // パターン①〜⑨（①〜④はデフォルト）
   assert.equal(STORY_ORDERS.length, 18);
   for (const list of [BIG_END_SCREENS, AT_END_SCREENS, PLATES, CARDS, CHARA_INTROS]) {
     assert.equal(new Set(list.map((x) => x.id)).size, list.length, 'id が重なっていない');
@@ -28,8 +28,8 @@ test('マスターの件数（第3-7章）', () => {
   for (const o of orders) assert.ok(isValidStoryPrefix([...o].map(Number)) && o.length === 5, `${o} は5話の並び`);
 });
 
-test('既定値：ε=0.02、弱1.1、強3、記載なしは弱、経験尤度 w=0.5・alpha=0.5', () => {
-  assert.deepEqual(opts, { epsilon: 0.02, weak: 1.1, strong: 3, plainLevel: 'weak', empW: 0.5, empAlpha: 0.5 });
+test('既定値：ε=0.02、弱1.2・強2（2026-12-05 ユーザー決定）、記載なしは強、経験尤度 w=0.5・alpha=0.5', () => {
+  assert.deepEqual(opts, { epsilon: 0.02, weak: 1.2, strong: 2, plainLevel: 'strong', empW: 0.5, empAlpha: 0.5 });
 });
 
 test('以上：「設定6確定」でも他の設定は0にならず ε', () => {
@@ -44,20 +44,23 @@ test('否定：「設定2否定」は設定2だけ ε', () => {
 });
 
 test('候補（弱・強）と組み合わせ（掛け算）', () => {
-  closeVec(hintVector({ favor: [{ set: 'odd', level: 'weak' }] }, opts), [1.1, 1, 1.1, 1, 1.1, 1]);
-  closeVec(hintVector({ favor: [{ set: 'even', level: 'strong' }] }, opts), [1, 3, 1, 3, 1, 3]);
-  closeVec(hintVector({ favor: [{ set: 'high', level: 'weak' }] }, opts), [1, 1, 1, 1.1, 1.1, 1.1]);
+  closeVec(hintVector({ favor: [{ set: 'odd', level: 'weak' }] }, opts), [1.2, 1, 1.2, 1, 1.2, 1]);
+  closeVec(hintVector({ favor: [{ set: 'even', level: 'strong' }] }, opts), [1, 2, 1, 2, 1, 2]);
+  closeVec(hintVector({ favor: [{ set: 'high', level: 'weak' }] }, opts), [1, 1, 1, 1.2, 1.2, 1.2]);
   // 委員長の魔女：設定1否定＋高設定示唆（弱）
-  closeVec(cardVector('witch-iincho', opts), [EPS, 1, 1, 1.1, 1.1, 1.1]);
+  closeVec(cardVector('witch-iincho', opts), [EPS, 1, 1, 1.2, 1.2, 1.2]);
   // 以上と否定が同じ設定に重なっても ε は1回だけ
   closeVec(hintVector({ atLeast: 2, deny: [1] }, opts), [EPS, 1, 1, 1, 1, 1]);
-  // 奇数＋高設定（記載なし＝弱で読む）
-  closeVec(hintVector({ favor: [{ set: 'odd', level: 'plain' }, { set: 'high', level: 'plain' }] }, opts), [1.1, 1, 1.1, 1.1, 1.1 * 1.1, 1.1]);
+  // 奇数＋高設定（記載なし＝強で読む）
+  closeVec(hintVector({ favor: [{ set: 'odd', level: 'plain' }, { set: 'high', level: 'plain' }] }, opts), [2, 1, 2, 2, 4, 2]);
+  // STORY：「やや奇数」(1→2→3→4→5)は弱、「奇数」(1→3→2→4→5)は強
+  closeVec(storyVector([1, 2, 3, 4, 5], opts), [1.2, 1, 1.2, 1, 1.2, 1]);
+  closeVec(storyVector([1, 3, 2, 4, 5], opts), [2, 1, 2, 1, 2, 1]);
 });
 
-test('強弱の記載なし（plain）は設定で強として読める', () => {
-  const strong = eventOptions({ hintPlainLevel: 'strong' });
-  closeVec(hintVector({ favor: [{ set: 'odd', level: 'plain' }] }, strong), [3, 1, 3, 1, 3, 1]);
+test('強弱の記載なし（plain）は設定で弱としても読める', () => {
+  const weak = eventOptions({ hintPlainLevel: 'weak' });
+  closeVec(hintVector({ favor: [{ set: 'odd', level: 'plain' }] }, weak), [1.2, 1, 1.2, 1, 1.2, 1]);
 });
 
 test('ユニバプレート・カード・キャラ紹介', () => {
@@ -67,9 +70,11 @@ test('ユニバプレート・カード・キャラ紹介', () => {
   assert.equal(plateVector('unknown-id', opts), null);
   assert.deepEqual(cardVector('witch-butai', opts), [EPS, EPS, EPS, 1, 1, 1]);
   assert.deepEqual(cardVector('witch-furiko', opts), [1, 1, 1, EPS, 1, 1]);
-  closeVec(charaIntroVector(6, opts), [1, 1, 1, 3, 3, 3]);
+  closeVec(charaIntroVector(5, opts), [1, 1, 1, 1.2, 1.2, 1.2]);
+  closeVec(charaIntroVector(6, opts), [1, 1, 1, 2, 2, 2]);
   assert.deepEqual(charaIntroVector(9, opts), [EPS, EPS, EPS, EPS, 1, 1]);
-  assert.equal(charaIntroVector(4, opts), null);
+  for (const n of [1, 2, 3, 4]) assert.equal(charaIntroVector(n, opts), null, `パターン${n}はデフォルト（計算に入れない）`);
+  assert.equal(charaIntroVector(10, opts), null);
 });
 
 test('STORY：続きの並びの数（最大120通り）', () => {

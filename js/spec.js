@@ -1,7 +1,8 @@
-// 判別ナビ（仮）機種データ：スマスロ マギアレコード 魔法少女まどか☆マギカ外伝
+// ナビレコ（旧仮称：判別ナビ）機種データ：スマスロ マギアレコード 魔法少女まどか☆マギカ外伝
 //
 // 出どころ（設計書の第2章・第5-6章・第16章）
 //   - 解析値：なな徹・ちょんぼりすた・flick7・pachislot.win（2026-12-04 に確認）。非公式。公式の判別表ではない
+//     STORY の順番・キャラ紹介は p-town（ぱちタウン）の表とも一致（2026-12-05、ユーザーのスクリーンショット）
 //   - AT直撃：本人の実践値（2026-12-04 ユーザー提供）。公式・解析サイトの値ではない。標本数は不明
 //   - BIG・AT終了画面の件数：スロタイガーの集計（推定設定ごとの実戦データ・追試なし。数値のみ使用。2026-12-05 ユーザー決定）
 // 配列はすべて [設定1, 設定2, 設定3, 設定4, 設定5, 設定6] の順。
@@ -13,6 +14,7 @@ export const SOURCES = Object.freeze([
   { id: 'analysis', label: '非公式の解析値（なな徹・ちょんぼりすた・flick7・pachislot.win。2026-12-04 確認）', note: '公式の判別表ではない' },
   { id: 'atDirect', label: 'AT直撃は本人の実践値（2026-12-04）', note: '公式・解析サイトの値ではない。標本数は不明' },
   { id: 'note', label: 'BIG・AT終了画面・当選pt台は、推定設定ごとの集計（スロタイガー・追試なし）から作った', note: '設定4・5・6の区別はできない' },
+  { id: 'hint', label: '示唆の倍率（弱・強）は公開された確率ではなく、仮の数字（設定で変更可）', note: '「設定○以上」「否定」も確定扱いにしない（下限 ε）' },
 ]);
 
 export const SETTINGS = Object.freeze([1, 2, 3, 4, 5, 6]);
@@ -122,14 +124,16 @@ export const AT_END_GROUPS_OF_SETTING = Object.freeze([
 export const EMPIRICAL_DEFAULT = Object.freeze({ alpha: 0.5, w: 0.5 });
 
 // ---- 計算の既定値（設計書の第4〜5章・第8章。設定画面で変えられる）-----------
-// 示唆の重み（弱1.1・強3）・モードの自信度 c・重み w は「仮の数字」。
+// 示唆の重み（弱1.2・強2）・モードの自信度 c・重み w は「仮の数字」。
 export const CALC_DEFAULTS = Object.freeze({
   /** 項目の重み w（第5-1章。ボーナス・ATは重なりのため 0.7） */
   weights: Object.freeze({ bonus: 0.7, at: 0.7, cherry: 1, czSuika: 1, episode: 1, mitama: 1, mode: 1, atDirect: 1 }),
   /** 「確定」「否定」の下限 ε（第5-3章） */
   epsilon: 0.02,
-  /** 候補の示唆の仮の重み m（第5-4章・16-5） */
-  hintWeights: Object.freeze({ weak: 1.1, strong: 3 }),
+  /** 候補の示唆の仮の重み m（第5-4章。2026-12-05 ユーザー決定：弱1.2・強2） */
+  hintWeights: Object.freeze({ weak: 1.2, strong: 2 }),
+  /** 強弱の記載なしの示唆（STORY の「奇数設定示唆」など）の読み方。p-town の表で「やや」＝弱なので、記載なし＝強（2026-12-05） */
+  hintPlainLevel: 'strong',
   /** 経験尤度（16-5） */
   empirical: EMPIRICAL_DEFAULT,
   /** 推定モードの自信度 c（第5-5章） */

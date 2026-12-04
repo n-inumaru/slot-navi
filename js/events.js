@@ -1,4 +1,4 @@
-// 判別ナビ（仮）示唆演出のマスター（設計書の第3-7章）と、尤度ベクトルの作り方（第5-4章・16-5）
+// ナビレコ　示唆演出のマスター（設計書の第3-7章）と、尤度ベクトルの作り方（第5-4章・16-5）
 //
 // 尤度ベクトルは [設定1, …, 設定6] の「出やすさの倍率」（掛け算する値。合計1でなくてよい）。
 // 示唆の書き方（hint）：
@@ -6,7 +6,7 @@
 //   { deny: [s, …] }                  否定：該当設定は ε、他は 1
 //   { favor: [{ set, level }, …] }    候補：集合内は m、集合外は 1（m は弱・強の仮の重み）
 //   上の組み合わせは掛け算（同じ設定に ε が重なっても ε は1回だけ）
-// level：'weak'（弱）／'strong'（強）／'plain'（強弱の記載なし。設定 hintPlainLevel で弱か強に読む）
+// level：'weak'（弱）／'strong'（強）／'plain'（強弱の記載なし。設定 hintPlainLevel で弱か強に読む。既定は強）
 // BIG終了画面・AT終了画面の「濃厚」以外は、集計の経験尤度（16-5）を使う。
 
 import {
@@ -76,13 +76,20 @@ export const CARDS = deepFreeze([
   { id: 'witch-butai', label: '舞台装置の魔女', meaning: '設定4以上', hint: { atLeast: 4 } },
 ]);
 
-/** STORY のキャラ紹介（⑤〜⑨） */
+/**
+ * STORY のキャラ紹介（パターン①〜⑨。chars＝見分け方＝紹介されるキャラの順）。
+ * ストーリーコンプリート後やエンブリオ・イブ覚醒中に引いたストーリーで出る。①〜④はデフォルト（計算に入れない）
+ */
 export const CHARA_INTROS = deepFreeze([
-  { id: 5, label: '⑤', meaning: '高設定示唆（弱）', hint: { favor: [f('high', 'weak')] } },
-  { id: 6, label: '⑥', meaning: '高設定示唆（強）', hint: { favor: [f('high', 'strong')] } },
-  { id: 7, label: '⑦', meaning: '高設定示唆（強）', hint: { favor: [f('high', 'strong')] } },
-  { id: 8, label: '⑧', meaning: '高設定示唆（強）', hint: { favor: [f('high', 'strong')] } },
-  { id: 9, label: '⑨（小さいキュゥべえ）', meaning: '設定5以上', hint: { atLeast: 5 } },
+  { id: 1, label: '①', chars: 'いろは→やちよ→鶴乃→フェリシア→さな', meaning: 'デフォルト', hint: null },
+  { id: 2, label: '②', chars: 'ももこ→レナ→かえで→みたま→黒江', meaning: 'デフォルト', hint: null },
+  { id: 3, label: '③', chars: '灯花→ねむ→天音姉妹→みふゆ→アリナ', meaning: 'デフォルト', hint: null },
+  { id: 4, label: '④', chars: 'まどか→さやか→マミ→杏子→ほむら', meaning: 'デフォルト', hint: null },
+  { id: 5, label: '⑤', chars: '①〜④のどれかの逆順', meaning: '高設定示唆（弱）', hint: { favor: [f('high', 'weak')] } },
+  { id: 6, label: '⑥', chars: 'ももこ→やちよ→鶴乃→みふゆ→みたま', meaning: '高設定示唆（強）', hint: { favor: [f('high', 'strong')] } },
+  { id: 7, label: '⑦', chars: 'いろは→うい→灯花→ねむ→アリナ', meaning: '高設定示唆（強）', hint: { favor: [f('high', 'strong')] } },
+  { id: 8, label: '⑧', chars: 'まどか→さやか→マミ→杏子（4人）', meaning: '高設定示唆（強）', hint: { favor: [f('high', 'strong')] } },
+  { id: 9, label: '⑨', chars: '①〜⑦の最後に小さいキュゥべえ', meaning: '設定5以上!?（確定扱いにしない）', hint: { atLeast: 5 } },
 ]);
 
 /** STORY の話数順（5話の並び）。ここにない並びは示唆なし（全設定1） */
@@ -99,11 +106,11 @@ export const STORY_ORDERS = deepFreeze([
   { order: '21354', meaning: '偶数設定示唆＋高設定示唆', hint: { favor: [f('even', 'plain'), f('high', 'plain')] } },
   { order: '24153', meaning: '偶数設定示唆＋高設定示唆', hint: { favor: [f('even', 'plain'), f('high', 'plain')] } },
   { order: '41253', meaning: '偶数設定示唆＋高設定示唆', hint: { favor: [f('even', 'plain'), f('high', 'plain')] } },
-  { order: '51234', meaning: '設定2以上（設定1否定）', hint: { atLeast: 2 } },
+  { order: '51234', meaning: '設定1否定', hint: { atLeast: 2 } },
   { order: '52134', meaning: '設定2否定', hint: { deny: [2] } },
   { order: '54213', meaning: '設定2否定', hint: { deny: [2] } },
   { order: '53124', meaning: '設定3否定', hint: { deny: [3] } },
-  { order: '54312', meaning: '設定2以上＋高設定示唆', hint: { atLeast: 2, favor: [f('high', 'plain')] } },
+  { order: '54312', meaning: '設定1否定＋高設定示唆', hint: { atLeast: 2, favor: [f('high', 'plain')] } },
   { order: '54321', meaning: '設定5以上', hint: { atLeast: 5 } },
 ]);
 
@@ -134,7 +141,7 @@ export function eventOptions(settings = {}) {
     epsilon: finiteOr(s.epsilon, d.epsilon),
     weak: finiteOr(s.hintWeights?.weak, d.hintWeights.weak),
     strong: finiteOr(s.hintWeights?.strong, d.hintWeights.strong),
-    plainLevel: s.hintPlainLevel === 'strong' ? 'strong' : 'weak',
+    plainLevel: s.hintPlainLevel === 'weak' || s.hintPlainLevel === 'strong' ? s.hintPlainLevel : d.hintPlainLevel,
     empW: finiteOr(s.empirical?.w, d.empirical.w),
     empAlpha: finiteOr(s.empirical?.alpha, d.empirical.alpha),
   };

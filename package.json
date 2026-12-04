@@ -2,7 +2,7 @@
   "name": "slot-navi",
   "version": "0.1.0",
   "private": true,
-  "description": "判別ナビ（仮）：スマスロ マギアレコードの設定判別（ベイズ更新）PWA",
+  "description": "ナビレコ：スマスロ マギアレコードの設定判別（ベイズ更新）PWA",
   "type": "module",
   "scripts": {
     "test": "node --test tests/",

@@ -1,4 +1,5 @@
-// 判別ナビ（仮）保存・初期データ・sanitize・バックアップ（設計書の第8章）
+// ナビレコ　保存・初期データ・sanitize・バックアップ（設計書の第8章）
+// 保存キー（slotnavi:）とバックアップの app（"slotnavi"）は、アプリ名を変えても変えない（2026-12-05）
 //
 // - 保存キーは必ず slotnavi: から始める（n-inumaru.github.io は完済ナビ・スタディナビと保存領域を共有する）。
 //   他のアプリのキーには触れない（読みもしない）。
@@ -36,7 +37,7 @@ export function defaultSettings() {
     weights: { ...CALC_DEFAULTS.weights },
     epsilon: CALC_DEFAULTS.epsilon,
     hintWeights: { ...CALC_DEFAULTS.hintWeights },
-    hintPlainLevel: 'weak',
+    hintPlainLevel: CALC_DEFAULTS.hintPlainLevel,
     empirical: { ...CALC_DEFAULTS.empirical },
     modeConf: { ...CALC_DEFAULTS.modeConf },
     excludeSanaSuika: true,
@@ -381,7 +382,7 @@ export function importBackup(text, now = new Date()) {
     return { ok: false, error: 'JSON として読めません' };
   }
   if (!isObj(raw)) return { ok: false, error: 'バックアップの形ではありません' };
-  if (raw.app !== undefined && raw.app !== APP_ID) return { ok: false, error: `判別ナビのバックアップではありません（${String(raw.app)}）` };
+  if (raw.app !== undefined && raw.app !== APP_ID) return { ok: false, error: `ナビレコのバックアップではありません（${String(raw.app)}）` };
   if (!Array.isArray(raw.machines)) return { ok: false, error: '台のデータがありません' };
   if (typeof raw.format === 'number' && raw.format > FORMAT) return { ok: false, error: `新しい版のバックアップです（format ${raw.format}）。アプリを更新してください` };
   if (raw.format !== undefined && raw.format !== FORMAT) return { ok: false, error: `読めない形式です（format ${String(raw.format)}）` };

@@ -57,7 +57,8 @@ test('初期データの形（設計書の第8章）', () => {
   assert.deepEqual(s.prior, [1, 1, 1, 1, 1, 1]);
   assert.deepEqual(s.weights, { bonus: 0.7, at: 0.7, cherry: 1, czSuika: 1, episode: 1, mitama: 1, mode: 1, atDirect: 1 });
   assert.equal(s.epsilon, 0.02);
-  assert.deepEqual(s.hintWeights, { weak: 1.1, strong: 3 });
+  assert.deepEqual(s.hintWeights, { weak: 1.2, strong: 2 });
+  assert.equal(s.hintPlainLevel, 'strong');
   assert.deepEqual(s.empirical, { w: 0.5, alpha: 0.5 });
   assert.deepEqual(s.modeConf, { high: 0.4, mid: 0.25, low: 0.15 });
   assert.deepEqual(s.atDirectRate, [11000, 11000, 7500, 7500, 4500, 4500]);
@@ -198,7 +199,7 @@ test('sanitize：重なった id・つながらない参照・不正な STORY �
   m.ats[0].hitId = 'h99';
   m.ats[0].stories = [[5, 5, 4], [6, 1], [1, 2, 3, 4, 5, 1], 'x', [2]];
   m.ats[0].cards.push('unknown-card');
-  m.ats[0].charaIntro.push(4);
+  m.ats[0].charaIntro.push(10);
   m.hits.push({ id: 'h7', kind: 'unknown' });
   const { data } = sanitize(raw, NOW);
   const [a, b] = data.machines;
