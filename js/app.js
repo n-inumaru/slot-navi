@@ -19,7 +19,7 @@ import * as atView from './view-at.js';
 import * as resultView from './view-result.js';
 import { actions as settingsActions } from './view-settings.js';
 
-export const APP_VERSION = '0.2.0';
+export const APP_VERSION = '0.3.0';
 
 const TABS = ['total', 'normal', 'bonus', 'at', 'result'];
 const VIEWS = { total: totalView, normal: normalView, bonus: bonusView, at: atView, result: resultView };
@@ -38,6 +38,7 @@ function ctx() {
   return {
     data, m, settings: data.settings, result: computeResult(m, data.settings), appVersion: APP_VERSION,
     commit, render, replaceData,
+    fresh: ctx, // 保存したあとの新しい ctx（開いているシートを描き直すとき）
   };
 }
 

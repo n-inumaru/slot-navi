@@ -78,12 +78,12 @@ ok(await page.locator('#undo-btn').isDisabled(), '最初は「戻す」を押せ
 await shot('first');
 
 step('5タブの切り替え');
-const HEADS = { total: '総ゲーム数', normal: 'いまの区間', bonus: 'ボーナスの記録', at: 'AT中の示唆', result: '判別' };
+const HEADS = { total: '総ゲーム数', normal: 'いまの区間', bonus: 'ボーナスの記録', at: 'ATの記録', result: '判別' };
 for (const [t, h] of Object.entries(HEADS)) {
   await tab(t);
   ok((await text('#view h2')).includes(h), `${t} タブ：「${h}」が出る`);
   ok((await page.getAttribute(`.tabbar [data-tab="${t}"]`, 'aria-current')) === 'page', `${t} タブが選ばれている印`);
-  if (t === 'at') ok((await text('#view')).includes('準備中'), 'AT中タブは「準備中」');
+  if (t === 'at') ok(!(await text('#view')).includes('準備中') && (await page.locator('[data-action="at-add-return"]').count()) === 1, 'AT中タブ（準備中ではない・引き戻しの追加ボタン）');
 }
 await tab('total');
 
@@ -119,6 +119,19 @@ await page.click('[data-action="ch-add"][data-v="-1"]');
 ok((await text('#cherry-count')).startsWith('44'), '−1 → 44回');
 ok((await text('#cherry-rate')) === '1/54.5', '出現率 1/54.5（2400÷44）');
 ok((await page.locator('.set-table td.near').first().innerText()).includes('55.5'), '一番近い設定（設定3の 55.5）に印');
+await page.click('#undo-btn');
+ok((await text('#cherry-count')).startsWith('45'), '［戻す］→ 45回');
+
+step('弱チェリー：回数を直接入力（追加注文）');
+await page.click('[data-action="ch-input"]');
+await sheetOpen();
+ok((await page.locator('#sheet input').count()) === 0, '数字キーのシート（キーボードが出ない）');
+await page.click('#sheet [data-np="clear"]');
+await tapNum('52');
+await page.click('#np-ok');
+await sheetClosed();
+ok((await text('#cherry-count')).startsWith('52') && (await cur()).obs.cherry === 52, '直接入力 → 52回');
+ok((await text('#cherry-rate')) === '1/46.2', '出現率も変わる（2400÷52）');
 await page.click('#undo-btn');
 ok((await text('#cherry-count')).startsWith('45'), '［戻す］→ 45回');
 
@@ -160,24 +173,36 @@ ok((await text('#suika-count')) === '10' && (await text('#suikacz-count')) === '
 let mm = await cur();
 ok(mm.periods[0].mode.m === 'notIroha' && mm.periods[0].mode.conf === 'mid', '推定モード「いろは以外」・自信度「中」が保存される');
 
-step('当たりを記録（BIG 200pt台・AT直撃）');
+step('当たりを記録（BIG 200pt台）→ 区間＝ボーナス間なので、次の区間が自動で始まる');
+ok((await page.locator('[data-action="cz-at"]').count()) === 0 && (await page.locator('[data-action="per-new"]').count()) === 0, 'CZ経由ATのボタン・手で区間を始めるボタンはない');
+ok((await page.getAttribute('[data-action="hit-via"][data-v="pt"]', 'aria-pressed')) === 'true', '当選契機の既定は「規定pt」');
 await page.click('[data-action="hit-kind"][data-v="big"]');
 await page.click('[data-action="hit-pt"][data-v="200"]');
 ok((await text('[data-action="hit-save"]')).includes('BIG（200pt台）'), '記録ボタンに選んだ内容が出る');
 await page.click('[data-action="hit-save"]');
 ok(await page.locator('[data-action="hit-save"]').isDisabled(), '記録すると選択が空に戻る');
+mm = await cur();
+ok(mm.periods.length === 2 && mm.hits[0].periodId === 'p1' && mm.hits[0].via === 'pt', 'BIG は区間1に入り、区間2が始まる');
+ok((await text('#period-badge')) === '区間2・朝一', '区間2もまだ朝一（AT当選前）');
+ok((await text('#suika-count')) === '0', '区間2のスイカは0から');
+
+step('当選契機：強チェリー（そのときのpt台）・AT直撃');
+await page.click('[data-action="hit-kind"][data-v="epi"]');
+await page.click('[data-action="hit-via"][data-v="strongCherry"]');
+ok((await text('#hit-pt-head')) === '当たったときのpt台', 'pt台の見出しが「当たったときのpt台」に変わる');
+await page.click('[data-action="hit-pt"][data-v="400"]');
+ok((await text('[data-action="hit-save"]')).includes('エピボ（強チェリー・400pt台）'), '記録ボタンに契機も出る');
+await page.click('[data-action="hit-save"]');
 await page.click('[data-action="hit-kind"][data-v="atDirect"]');
 await page.click('[data-action="hit-save"]');
 mm = await cur();
-ok(mm.hits.length === 2 && mm.hits[1].kind === 'atDirect' && mm.hits[1].pt === null, 'AT直撃（pt不明）が記録される');
-ok(mm.hits.every((h) => h.periodId === 'p1'), '当たりは今の区間（朝一）に入る');
+ok(mm.hits[1].via === 'strongCherry' && mm.hits[1].pt === 400 && mm.hits[1].periodId === 'p2', 'エピボ（強チェリー・400pt台）が区間2に入る');
+ok(mm.hits.length === 3 && mm.hits[2].kind === 'atDirect' && mm.hits[2].pt === null && mm.hits[2].periodId === 'p3', 'AT直撃（pt不明）が区間3に入る');
 ok(mm.ats.length === 1 && mm.ats[0].trigger === 'direct', 'AT直撃 → AT記録（契機：直撃）を自動で作る');
-await page.click('[data-action="cz-at"]');
-ok((await cur()).ats.some((a) => a.trigger === 'cz'), 'CZ経由のAT記録を作る');
+ok((await text('#period-badge')) === '区間4', 'AT当選のあとの区間4は朝一ではない');
+ok((await text('#view')).includes('強チェリー・400pt台'), '当たりの一覧に契機が出る');
 
-step('新しい区間（朝一ではない）・さなの区間のスイカ');
-await page.click('[data-action="per-new"]');
-ok((await text('#period-badge')) === '区間2', '区間2を始める（朝一ではない）');
+step('さなの区間のスイカ');
 await page.click('[data-action="mode"][data-v="sana"]');
 ok(await page.locator('#sana-note').isVisible(), 'さな推定 →「集計から外れています」が出る');
 for (let i = 0; i < 3; i++) await page.click('[data-action="suika"][data-k="suika"][data-v="1"]');
@@ -186,8 +211,9 @@ await shot('normal', true);
 
 step('ボーナス：BIG の詳細（終了画面・AT当選あり → AT記録を自動で作る）');
 await tab('bonus');
-await page.click('.view [data-action="hit-open"]');
+await page.click('.view [data-action="hit-open"][data-id="h1"]');
 await sheetOpen();
+ok((await page.getAttribute('#sheet [data-action="hd-via"][data-v="pt"]', 'aria-pressed')) === 'true', '詳細シートにも当選契機（規定pt）');
 await page.click('#sheet [data-action="hd-end"][data-v="big-kyubey-small"]');
 await page.click('#sheet [data-action="hd-at"][data-v="true"]');
 await shot('hit-sheet');
@@ -197,8 +223,83 @@ mm = await cur();
 const big = mm.hits.find((h) => h.kind === 'big');
 ok(big.detail.endScreen === 'big-kyubey-small' && big.at === true, '終了画面・AT当選が保存される');
 ok(mm.ats.some((a) => a.trigger === 'bonus' && a.hitId === big.id), 'AT当選あり → AT記録（契機：ボーナス）を自動で作る');
+ok(JSON.stringify(mm.periods.map((p) => p.morning)) === '[true,false,false,false]', 'あとから AT当選ありにすると、区間2以降は朝一でなくなる');
+
+step('AT中タブ：一覧（契機）と詳細シート');
 await tab('at');
-ok((await text('#view')).includes('ボーナス経由') && (await text('#view')).includes('CZ経由'), 'AT中タブの一覧に出る');
+ok((await text('#view')).includes('ボーナス経由') && (await text('#view')).includes('AT直撃'), 'AT中タブの一覧に、ボーナス経由・AT直撃');
+ok((await text('#view')).includes('AT初当たり 2回'), 'AT初当たり 2回');
+const bonusAt = mm.ats.find((a) => a.trigger === 'bonus');
+await page.click(`.view [data-action="at-open"][data-id="${bonusAt.id}"]`);
+await sheetOpen();
+ok((await text('#sheet h2')).includes('の示唆'), 'ATの詳細シートが開く');
+ok((await text('#story-info')).includes('18通り'), '最初は「表の並びは18通り」');
+
+step('STORYの順：5→4→3（候補2通り）・1つ戻す・2回目のSTORY');
+for (const n of [5, 4, 3]) await page.click(`#sheet [data-action="st-ep"][data-v="${n}"]`);
+ok((await text('#story-cur')).replace(/\s/g, '').startsWith('5→4→3'), '押した順に 5→4→3');
+ok((await text('#story-info')).includes('この続きの候補2通り') && (await text('#story-info')).includes('設定5以上'), `「この続きの候補2通り、示唆：…」（${await text('#story-info')}）`);
+ok(await page.locator('#sheet [data-action="st-ep"][data-v="5"]').isDisabled(), '押した話数は押せない');
+await page.click('#sheet [data-action="st-back"]');
+ok((await text('#story-info')).includes('この続きの候補3通り'), '［1つ戻す］→ 5→4（候補3通り）');
+await page.click('#sheet [data-action="st-ep"][data-v="3"]');
+ok(JSON.stringify((await cur()).ats.find((a) => a.id === bonusAt.id).stories) === '[[5,4,3]]', '押すたびに保存される（5→4→3）');
+await shot('at-sheet-story');
+await page.click('#sheet [data-action="st-new"]');
+await page.click('#sheet [data-action="st-ep"][data-v="5"]');
+await page.click('#sheet [data-action="st-ep"][data-v="1"]');
+ok((await text('#story-info')).includes('設定1否定'), '5→1 は表の1通り（設定1否定）');
+await page.click('#sheet [data-action="st-back"]');
+await page.click('#sheet [data-action="st-ep"][data-v="4"]');
+await page.click('#sheet [data-action="st-ep"][data-v="1"]');
+ok((await text('#story-info')).includes('表にない崩れ方') && (await text('#story-info')).includes('設定1否定'), '5→4→1 は表にない崩れ方 → 設定1否定');
+ok(JSON.stringify((await cur()).ats.find((a) => a.id === bonusAt.id).stories) === '[[5,4,3],[5,4,1]]', 'STORYを2回入れられる');
+
+step('エンディングのカード（複数枚）・AT終了画面・ユニバプレート・キャラ紹介');
+await page.click('#sheet [data-action="card-add"][data-v="card-mannen-zakura"]');
+await page.click('#sheet [data-action="card-add"][data-v="card-mannen-zakura"]');
+await page.click('#sheet [data-action="card-add"][data-v="witch-iincho"]');
+ok((await page.locator('#card-chips .chip').count()) === 3, 'カード3枚（同じカード2枚を含む）');
+ok((await text('#sheet [data-action="card-add"][data-v="card-mannen-zakura"]')).includes('×2'), '同じカードは ×2 と出る');
+await page.click('#card-chips .chip >> nth=2');
+ok(JSON.stringify((await cur()).ats.find((a) => a.id === bonusAt.id).cards) === '["card-mannen-zakura","card-mannen-zakura"]', '上のカードを押すと1枚消える');
+await page.click('#sheet [data-action="at-end"][data-v="at-magius"]');
+await page.click('#sheet [data-action="at-plate"][data-v="gold"]');
+await page.click('#sheet [data-action="intro-add"][data-v="6"]');
+ok((await page.locator('#sheet [data-action="intro-add"]').count()) === 5, 'キャラ紹介のボタンは⑤〜⑨の5つ');
+const atNow = (await cur()).ats.find((a) => a.id === bonusAt.id);
+ok(atNow.endScreen === 'at-magius' && atNow.plate === 'gold' && JSON.stringify(atNow.charaIntro) === '[6]', 'AT終了画面・プレート・キャラ紹介が保存される');
+const sheetSmall = await page.evaluate(() => [...document.querySelectorAll('#sheet button')].filter((b) => {
+  const r = b.getBoundingClientRect();
+  const min = b.classList.contains('chip') || b.classList.contains('link-btn') ? 44 : 48;
+  return r.width > 0 && r.height < min - 0.5;
+}).map((b) => b.textContent.trim().slice(0, 10)));
+ok(sheetSmall.length === 0, `シートのボタンも48px以上${sheetSmall.length ? `（${sheetSmall.join('、')}）` : ''}`);
+await shot('at-sheet-full', true);
+await page.click('#sheet .sheet-actions [data-action="close-sheet"]');
+await sheetClosed();
+ok((await text('#at-list')).includes('STORY 5→4→3／5→4→1') && (await text('#at-list')).includes('カード 2枚'), '一覧に入れた示唆が出る');
+ok((await text('#at-effects')).includes('×'), 'AT中の示唆の効きが出る');
+
+step('引き戻しのATを追加（初当たりに数えない）・削除');
+await page.click('[data-action="at-add-return"]');
+await sheetOpen();
+ok((await text('#sheet .sheet-sub')).includes('引き戻し'), '追加すると、そのATのシートが開く');
+await page.click('#sheet [data-action="card-add"][data-v="card-fukurou"]');
+await page.click('#sheet .sheet-actions [data-action="close-sheet"]');
+await sheetClosed();
+mm = await cur();
+ok(mm.ats.some((a) => a.trigger === 'return' && a.cards[0] === 'card-fukurou'), '引き戻しのATに示唆が入る');
+ok((await text('#view')).includes('AT初当たり 2回'), '引き戻しは AT初当たりに数えない（2回のまま）');
+const ret = mm.ats.find((a) => a.trigger === 'return');
+await page.click(`.view [data-action="at-open"][data-id="${ret.id}"]`);
+await sheetOpen();
+await page.click('#sheet [data-action="at-delete"]');
+await answer(true);
+await sheetClosed();
+ok(!(await cur()).ats.some((a) => a.trigger === 'return'), '引き戻しのATを削除（確認つき）');
+ok((await page.locator(`.view [data-action="at-open"][data-id="${bonusAt.id}"]`).count()) === 1, 'ボーナス経由のATは残る');
+await shot('at', true);
 
 step('判別：示唆込みの列・判定ラベル・効き');
 await tab('result');
@@ -206,32 +307,47 @@ const judges = await page.locator('.judge').allInnerTexts();
 ok(judges[1] === '高設定寄り', `小さいキュゥべえ（設定6）→ 示唆込みは「高設定寄り」（${judges.join('／')}）`);
 ok(await page.locator('svg.chart .bar.s2 text').count() === 6 && await page.locator('svg.chart .bar.s1 text').count() === 6, '棒グラフの12本すべてに数値ラベル');
 ok(await page.locator('.effect-row[data-item="bigEnd"]').isVisible(), '項目ごとの効きに BIG終了画面');
+for (const id of ['story', 'card', 'atEnd', 'plate', 'charaIntro', 'pt', 'mode']) {
+  ok(await page.locator(`.effect-row[data-item="${id}"]`).isVisible(), `項目ごとの効きに ${id}`);
+}
+ok((await text('.effect-row[data-item="story"]')).includes('示唆込みだけ'), 'STORY は示唆込みの列だけ');
+ok((await text('.effect-row[data-item="pt"]')).includes('CZ・レア役で300pt台以上 1回'), '当選pt：強チェリー 400pt台は「100〜299pt台ではない」に数える');
 ok((await text('.notes')).includes('非公式の解析値') && (await text('.notes')).includes('本人の実践値') && (await text('.notes')).includes('推定設定ごとの集計（追試なし）'), '注意書き（非公式・実践値・集計）');
 await shot('result', true);
 
-step('AT当選を「なし」に戻す → ボーナス経由の AT 記録が消える');
+step('AT当選を「なし」に戻す → 示唆の入った AT 記録は、確認してから消す');
 await tab('bonus');
-await page.click('.view [data-action="hit-open"]');
+await page.click('.view [data-action="hit-open"][data-id="h1"]');
 await sheetOpen();
 await page.click('#sheet [data-action="hd-at"][data-v="false"]');
 await page.click('#sheet [data-action="hd-save"]');
+await page.waitForFunction(() => document.getElementById('modal').open);
+ok((await text('#modal')).includes('AT中の示唆'), '示唆が入っているので確認が出る');
+await answer(false);
+ok((await cur()).ats.some((a) => a.trigger === 'bonus'), '「やめる」なら消えない');
+await page.click('#sheet [data-action="hd-save"]');
+await answer(true);
 await sheetClosed();
 ok(!(await cur()).ats.some((a) => a.trigger === 'bonus'), 'ボーナス経由の AT 記録が消える');
+await page.click('#undo-btn');
+ok((await cur()).ats.some((a) => a.trigger === 'bonus' && a.stories.length === 2), '［戻す］で AT の記録と示唆が戻る');
 
-step('当たりの削除（確認つき）');
+step('当たりの削除（確認つき）→ 前後の区間を1つにまとめる');
 await tab('normal');
-const before = (await cur()).hits.length;
-await page.click('.view [data-action="hit-open"] >> nth=0');
+const before = await cur();
+await page.click('.view [data-action="hit-open"][data-id="h2"]');
 await sheetOpen();
 await page.click('#sheet [data-action="hd-delete"]');
 await answer(false);
-ok((await cur()).hits.length === before, '確認で「やめる」なら消えない');
+ok((await cur()).hits.length === before.hits.length, '確認で「やめる」なら消えない');
 await page.click('#sheet [data-action="hd-delete"]');
 await answer(true);
 await sheetClosed();
-ok((await cur()).hits.length === before - 1, '確認で「削除」なら消える');
+const after = await cur();
+ok(after.hits.length === before.hits.length - 1, '確認で「削除」なら消える');
+ok(after.periods.length === before.periods.length - 1 && after.hits.find((h) => h.id === 'h3').periodId === 'p2', '区間2と区間3が1つになる（AT直撃は区間2へ）');
 await page.click('#undo-btn');
-ok((await cur()).hits.length === before, '［戻す］で戻る');
+ok(JSON.stringify(await cur()) === JSON.stringify(before), '［戻す］で区間ごと戻る');
 
 step('台の追加・切り替え・名前変更・複製・並べ替え・削除');
 await page.click('[data-action="open-machines"]');

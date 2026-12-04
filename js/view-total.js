@@ -56,6 +56,7 @@ export function render(ctx) {
       <output class="counter-num" id="cherry-count" aria-live="polite">${fmtInt(o.cherry)}<span class="counter-unit">回</span></output>
       <button type="button" class="btn btn-primary counter-plus" data-action="ch-add" data-v="1" aria-label="弱チェリー +1">＋1</button>
     </div>
+    <button type="button" class="btn btn-block btn-small mt-8" data-action="ch-input">回数を直接入力</button>
     <p class="rate-line">いまの出現率 <b id="cherry-rate">${denom(cherryRate)}</b>
       <span class="muted">（${settings.cherryDenominator === 'normal' ? '通常時G' : '総G'} ${cherryN ? fmtInt(cherryN) : '未入力'}）</span></p>
     ${settingTable(CHERRY_WEAK_DENOM, cherryRate)}
@@ -120,6 +121,13 @@ export const actions = {
     if (ctx.m.obs.cherry + v < 0) return;
     buzz();
     ctx.commit((d, m) => { m.obs.cherry += v; }, `弱チェリー ${v > 0 ? '+1' : '−1'}（${ctx.m.obs.cherry + v}回）`);
+  },
+  async 'ch-input'(el, ctx) {
+    const v = await askNumber({
+      title: '弱チェリー', sub: 'ユニメモの弱チェリー回数（総Gと同じ範囲の数）', value: ctx.m.obs.cherry || null, unit: '回', max: 99999,
+    });
+    if (v === undefined) return;
+    ctx.commit((d, m) => { m.obs.cherry = v ?? 0; }, `弱チェリー を ${fmtInt(v ?? 0)}回 にしました`);
   },
   async 'ng-input'(el, ctx) {
     const v = await askNumber({

@@ -3,12 +3,12 @@
 
 import { PT_VALUES } from './spec.js';
 import { BIG_END_SCREENS } from './events.js';
-import { BONUS_KINDS, MITAMA_HATTEN, EPI_CHARAS, syncAtRecords, atHasDetail } from './storage.js';
+import { BONUS_KINDS, MITAMA_HATTEN, EPI_CHARAS, VIA_IDS, syncAtRecords, atHasDetail, removeHit } from './storage.js';
 import { countFirstHits } from './engine.js';
 import {
   esc, hhmm, openSheet, closeSheet, updateSheet, sheetHead, choiceButtons, toggleButton, confirmDialog,
 } from './ui.js';
-import { KIND_LABELS, HATTEN_LABELS, HATTEN_SUBS, EPI_LABELS, EPI_SUBS, ptLabel, ptShort } from './labels.js';
+import { KIND_LABELS, HATTEN_LABELS, HATTEN_SUBS, EPI_LABELS, EPI_SUBS, VIA_LABELS, ptShort, hitLabel } from './labels.js';
 import { icon } from './icons.js';
 
 const BIG_MAP = new Map(BIG_END_SCREENS.map((s) => [s.id, s]));
@@ -44,7 +44,7 @@ export function render(ctx) {
     ${list.length === 0 ? '<p class="muted">まだありません。「通常時」タブの「当たりを記録」で BIG・みたま・エピボ を記録すると、ここに出ます。</p>' : `<ul class="rows">${list.map((h) => `
       <li><button type="button" class="row ${missing(h) ? 'row-missing' : ''}" data-action="hit-open" data-id="${esc(h.id)}">
         <span class="row-main"><span class="kind-badge k-${h.kind}">${esc(KIND_LABELS[h.kind])}</span>
-          <span class="row-title">${esc(ptLabel(h.pt))}</span>
+          <span class="row-title">${esc(hitLabel(h))}</span>
           <span class="row-meta">区間${periodNo.get(h.periodId) ?? '?'} ${esc(hhmm(h.createdAt))}</span></span>
         <span class="row-sub">${missing(h) ? `${icon('info')} ` : ''}${esc(hitSummary(h))}</span>
       </button></li>`).join('')}</ul>`}
@@ -74,15 +74,18 @@ function sheetHtml(ctx) {
       <div class="mt-8">${toggleButton('hd-kuroe', h.detail.kuroeChallenge === true, '黒江チャレンジ経由', '経由したエピボは集計から外れます')}</div>`;
   }
   return `
-    ${sheetHead('当たりの詳細', `${KIND_LABELS[h.kind]}・${ptLabel(h.pt)}`)}
+    ${sheetHead('当たりの詳細', `${KIND_LABELS[h.kind]}・${hitLabel(h)}`)}
     <p class="field-label">種類</p>
     ${choiceButtons('hd-kind', ['big', 'mitama', 'epi', 'atDirect'].map((v) => ({ v, label: KIND_LABELS[v] })), h.kind, 'cols-4')}
-    <p class="field-label mt-12">当選pt台</p>
+    <p class="field-label mt-12">当選契機</p>
+    ${choiceButtons('hd-via', [...VIA_IDS.map((v) => ({ v, label: VIA_LABELS[v] }))], h.via ?? '', 'cols-4')}
+    <p class="field-label mt-12">${h.via && h.via !== 'pt' ? '当たったときのpt台' : '当選pt台（規定pt）'}</p>
     ${choiceButtons('hd-pt', [...PT_VALUES.map((v) => ({ v, label: ptShort(v) })), { v: '', label: '不明' }], h.pt ?? '', 'cols-4 compact')}
     ${detail}
     ${isBonus ? `<p class="field-label mt-12">AT当選</p>
       ${choiceButtons('hd-at', [{ v: 'true', label: 'あり' }, { v: 'false', label: 'なし' }, { v: 'null', label: '未入力' }], String(h.at), 'cols-3')}`
     : '<p class="hint mt-12">AT直撃は、ATの記録（契機：直撃）を自動で作ります。</p>'}
+    ${isBonus && h.at === true ? '<p class="hint">AT中の示唆（STORY・カード・終了画面など）は「AT中」タブで入れます。</p>' : ''}
     <div class="sheet-actions sticky">
       <button type="button" class="btn btn-danger" data-action="hd-delete">${icon('trash')}削除</button>
       <button type="button" class="btn btn-primary" data-action="hd-save">保存する</button>
@@ -112,6 +115,7 @@ async function confirmAtRemoval(machine) {
 
 export const actions = {
   'hd-kind'(el, ctx) { draft.kind = el.dataset.v; redraw(ctx); },
+  'hd-via'(el, ctx) { draft.via = el.dataset.v; redraw(ctx); },
   'hd-pt'(el, ctx) { draft.pt = el.dataset.v === '' ? null : Number(el.dataset.v); redraw(ctx); },
   'hd-end'(el, ctx) { draft.detail.endScreen = el.dataset.v; redraw(ctx); },
   'hd-end-clear'(el, ctx) { draft.detail.endScreen = null; redraw(ctx); },
@@ -124,7 +128,7 @@ export const actions = {
     const next = JSON.parse(JSON.stringify(ctx.m));
     const i = next.hits.findIndex((x) => x.id === h.id);
     if (i < 0) { closeSheet(); return; }
-    next.hits[i] = { ...next.hits[i], kind: h.kind, pt: h.pt, at: BONUS_KINDS.includes(h.kind) ? h.at : null, detail: h.detail };
+    next.hits[i] = { ...next.hits[i], kind: h.kind, via: h.via, pt: h.pt, at: BONUS_KINDS.includes(h.kind) ? h.at : null, detail: h.detail };
     if (!(await confirmAtRemoval(next))) return;
     const synced = syncAtRecords(next);
     closeSheet();
@@ -133,12 +137,12 @@ export const actions = {
   },
   async 'hd-delete'(el, ctx) {
     const h = draft;
-    const ok = await confirmDialog({ title: 'この当たりを削除しますか？', message: `${KIND_LABELS[h.kind]}・${ptLabel(h.pt)}（元に戻すで戻せます）`, okLabel: '削除', danger: true });
+    const ok = await confirmDialog({ title: 'この当たりを削除しますか？', message: `${KIND_LABELS[h.kind]}・${hitLabel(h)}（元に戻すで戻せます）`, okLabel: '削除', danger: true });
     if (!ok) return;
-    const next = JSON.parse(JSON.stringify(ctx.m));
-    next.hits = next.hits.filter((x) => x.id !== h.id);
+    // 区間＝ボーナス間なので、この当たりで区切っていた区間は、次の区間とまとめる
+    const { machine: next, merged } = removeHit(ctx.m, h.id);
     if (!(await confirmAtRemoval(next))) return;
     closeSheet();
-    ctx.commit(() => syncAtRecords(next).machine, '当たりを削除しました');
+    ctx.commit(() => syncAtRecords(next).machine, `当たりを削除しました${merged ? '（前後の区間を1つにまとめました）' : ''}`);
   },
 };

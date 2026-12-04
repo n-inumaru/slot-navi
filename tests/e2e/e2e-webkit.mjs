@@ -86,6 +86,25 @@ for (const scheme of ['light', 'dark']) {
     if (scheme === 'light') await shoot(join(OUT, `${scheme}-${t}.png`), true);
   }
 
+  // AT中タブ（フェーズ3）：引き戻しのATを追加して、STORY とカードをタップで入れる
+  await page.tap('.tabbar [data-tab="at"]');
+  await page.tap('[data-action="at-add-return"]');
+  await page.waitForFunction(() => document.getElementById('sheet').open);
+  for (const n of [5, 4, 3]) await page.tap(`#sheet [data-action="st-ep"][data-v="${n}"]`);
+  ok((await page.locator('#story-info').innerText()).includes('この続きの候補2通り'), 'AT中：STORY 5→4→3 → 候補2通り');
+  await page.tap('#sheet [data-action="card-add"][data-v="card-mannen-zakura"]');
+  await page.tap('#sheet [data-action="card-add"][data-v="card-mannen-zakura"]');
+  ok((await page.locator('#card-chips .chip').count()) === 2, 'AT中：同じカードを2枚');
+  const sheetOverflow = await page.evaluate(() => {
+    const inner = document.querySelector('#sheet .sheet-inner');
+    return inner.scrollWidth - inner.clientWidth;
+  });
+  ok(sheetOverflow <= 0, 'AT中：シートが横にはみ出さない');
+  if (scheme === 'light') await shoot(join(OUT, `${scheme}-at-sheet.png`));
+  await page.tap('#sheet .sheet-actions [data-action="close-sheet"]');
+  await page.waitForFunction(() => !document.getElementById('sheet').open);
+  await page.tap('.tabbar [data-tab="total"]');
+
   // 入力欄の文字は16px以上（iOS が勝手に拡大しないように）
   await page.tap('.tabbar [data-tab="result"]');
   await page.tap('[data-action="open-settings"]');
