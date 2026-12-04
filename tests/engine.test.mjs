@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {
   computeResult, buildItems, logSumExp, normalizeLog, normalizePrior, binomialLogLik, summarize,
   countFirstHits, observedDenominator, sumNormalGLog, ITEM_DEFS, modeObservations, modeDistribution,
-  atPerBonusRate, expectedMoney, adviceLabel,
+  atPerBonusRate, expectedMoney, adviceLabel, countReturns,
 } from '../js/engine.js';
 import { createMachine, defaultSettings, sanitizeSettings } from '../js/storage.js';
 import {
@@ -100,7 +100,9 @@ test('通常時Gが未入力なら、初当たり（ボーナス・AT直撃）�
     { id: 'h2', kind: 'atDirect', pt: null, at: true, periodId: 'p1', detail: {} },
   ];
   const ats = [{ id: 'a1', trigger: 'bonus', hitId: 'h1', endScreen: null, plate: null, stories: [], cards: [], charaIntro: [] }];
-  const r = computeResult(machine({ obs: { totalG: 2000, normalG: null }, hits, ats, periods: [{ id: 'p1', morning: false, mode: { m: 'unknown', conf: 'low' }, suika: 0, suikaCz: 0 }] }), settings());
+  // 引き戻し（示唆込み。通常時Gは要らない）は重み0にして、通常時Gが要る項目だけを見る
+  const noReturn = settings({ weights: { ...defaultSettings().weights, atReturn: 0 } });
+  const r = computeResult(machine({ obs: { totalG: 2000, normalG: null }, hits, ats, periods: [{ id: 'p1', morning: false, mode: { m: 'unknown', conf: 'low' }, suika: 0, suikaCz: 0 }] }), noReturn);
   for (const id of ['bonus', 'atDirect']) assert.equal(item(r, id).used, false, id);
   assert.equal(item(r, 'atPerBonus').used, true, 'ボーナス→AT当選は通常時Gがなくても使う');
   closeVec(r.columns.hint.posterior, r.columns.number.posterior, 1e-12);
@@ -237,7 +239,7 @@ test('AT直撃：通常時G未入力なら入らない。朝一区間は既定�
     { id: 'h1', kind: 'atDirect', pt: null, at: true, periodId: 'p1', detail: {} },
     { id: 'h2', kind: 'atDirect', pt: null, at: true, periodId: 'p2', detail: {} },
   ];
-  const st0 = { weights: { ...defaultSettings().weights, bonus: 0, atPerBonus: 0 } };
+  const st0 = { weights: { ...defaultSettings().weights, bonus: 0, atPerBonus: 0, atReturn: 0 } };
   assert.equal(item(computeResult(machine({ periods, hits }), settings(st0)), 'atDirect').used, false);
   const m = machine({ obs: { normalG: 4000 }, periods, hits });
   const r = computeResult(m, settings(st0));
@@ -535,4 +537,55 @@ test('朝一の AT直撃：区間がボーナス間でも、その日の最初�
   const m = machine({ obs: { normalG: 3000 }, periods: [per('p1'), per('p2'), per('p3')], hits });
   assert.deepEqual(item(computeResult(m, settings()), 'atDirect').detail.k, 1);
   assert.deepEqual(item(computeResult(m, settings()), 'atDirect').detail.morningExcluded, 1);
+});
+
+// ---- 0.4.1：引き戻し率・キャラ紹介のデフォルト（2026-12-05 ユーザー決定）----
+
+const winHit = (id) => ({ id, kind: 'big', pt: null, at: true, periodId: 'p1', detail: { endScreen: null } });
+const loseHit = (id) => ({ id, kind: 'big', pt: null, at: false, periodId: 'p1', detail: { endScreen: null } });
+const atRec = (id, trigger, charaIntro = []) => ({ id, trigger, hitId: null, endScreen: null, plate: null, stories: [], cards: [], charaIntro });
+
+test('引き戻しの回数：AT終了＝引き戻し＋そのあと当たりを記録したAT。最後のATが結果待ちなら数えない', () => {
+  // AT中（結果待ち）
+  assert.deepEqual(countReturns(machine({ hits: [winHit('h1')] })), { k: 0, n: 0, chains: 1, pending: true });
+  // 引き戻し1回・まだ結果待ち：最初のATの終了（引き戻しあり）だけ数える
+  assert.deepEqual(countReturns(machine({ hits: [winHit('h1')], ats: [atRec('a9', 'return')] })), { k: 1, n: 1, chains: 1, pending: true });
+  // そのあとボーナスを記録：引き戻しのATも、引き戻しなしで終わった
+  assert.deepEqual(countReturns(machine({ hits: [winHit('h1'), loseHit('h2')], ats: [atRec('a9', 'return')] })), { k: 1, n: 2, chains: 1, pending: false });
+  // ATが2回（AT直撃も数える）・引き戻しなし・最後は結果待ち
+  const direct = { id: 'h3', kind: 'atDirect', pt: null, at: true, periodId: 'p1', detail: {} };
+  assert.deepEqual(countReturns(machine({ hits: [winHit('h1'), loseHit('h2'), direct] })), { k: 0, n: 1, chains: 2, pending: true });
+  // 引き戻しの記録だけ（元のATの記録がない）は数えない
+  assert.deepEqual(countReturns(machine({ ats: [atRec('a1', 'return')] })), { k: 1, n: 0, chains: 0, pending: false });
+});
+
+test('引き戻し：推測値（6・9・13.5%）で二項・重み0.5・示唆込みの列だけ。全設定同じ率なら影響なし', () => {
+  const m = machine({ hits: [winHit('h1'), loseHit('h2')], ats: [atRec('a9', 'return')] });
+  const r = computeResult(m, noFirst());
+  const it = item(r, 'atReturn');
+  assert.equal(it.used, true);
+  assert.deepEqual(it.columns, ['hint']);
+  assert.equal(it.weight, 0.5);
+  assert.equal(it.count, 2);
+  closeVec(it.logLik, binomialLogLik(1, 2, [0.06, 0.06, 0.09, 0.09, 0.135, 0.135]).map((x) => x * 0.5));
+  assert.ok(it.effect61 > 0, '2回のうち1回引き戻し＝高設定寄り');
+  closeVec(r.columns.number.posterior, UNIFORM, 1e-12);
+  const none = computeResult(machine({ hits: [winHit('h1'), loseHit('h2')] }), noFirst());
+  assert.ok(item(none, 'atReturn').effect61 < 0, '引き戻しなしで終わっただけなら、弱く低設定寄り');
+  close(item(none, 'atReturn').effect61, 0.5 * Math.log(0.865 / 0.94));
+  const pending = computeResult(machine({ hits: [winHit('h1')] }), noFirst());
+  assert.equal(item(pending, 'atReturn').used, false, 'AT中・結果待ちは数えない');
+  const flat = computeResult(m, noFirst({ atReturnPct: [10, 10, 10, 10, 10, 10] }));
+  closeVec(flat.columns.hint.posterior, UNIFORM, 1e-12);
+});
+
+test('キャラ紹介のデフォルト：1回で 設定6÷設定1＝0.8÷0.9（体感）。割合が全設定同じなら影響なし', () => {
+  const r = computeResult(machine({ ats: [atRec('a1', 'return', [0, 0, 6])] }), settings());
+  const it = item(r, 'charaIntro');
+  assert.equal(it.count, 3);
+  assert.equal(it.detail.defaults, 2);
+  close(it.effect61, 2 * Math.log(0.8 / 0.9) + Math.log(2));
+  assert.ok(item(computeResult(machine({ ats: [atRec('a1', 'return', [0])] }), settings()), 'charaIntro').effect61 < 0, 'デフォルトだけなら低設定寄り');
+  const flat = computeResult(machine({ ats: [atRec('a1', 'return', [0, 1, 4])] }), settings({ introDefaultPct: [85, 85, 85, 85, 85, 85] }));
+  closeVec(flat.columns.hint.posterior, UNIFORM, 1e-12);
 });

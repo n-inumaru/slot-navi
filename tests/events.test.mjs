@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  BIG_END_SCREENS, AT_END_SCREENS, PLATES, CARDS, CHARA_INTROS, STORY_ORDERS,
+  BIG_END_SCREENS, AT_END_SCREENS, PLATES, CARDS, CHARA_INTROS, CHARA_INTRO_DEFAULT_IDS, STORY_ORDERS,
   eventOptions, hintVector, bigEndVector, atEndVector, plateVector, cardVector, charaIntroVector,
   storyCompletions, storyVector, storyInfo, storyEntry, isValidStoryPrefix, describeHint,
 } from '../js/events.js';
@@ -18,7 +18,7 @@ test('マスターの件数（第3-7章）', () => {
   assert.equal(AT_END_SCREENS.length, 4); // 3種＋デフォルト
   assert.equal(PLATES.length, 6); // 銅・銀・金・花火柄・虹・なし
   assert.equal(CARDS.length, 12);
-  assert.equal(CHARA_INTROS.length, 9); // パターン①〜⑨（①〜④はデフォルト）
+  assert.equal(CHARA_INTROS.length, 10); // デフォルト（①〜④のどれか。0.4.1）＋パターン①〜⑨（①〜④はデフォルト）
   assert.equal(STORY_ORDERS.length, 18);
   for (const list of [BIG_END_SCREENS, AT_END_SCREENS, PLATES, CARDS, CHARA_INTROS]) {
     assert.equal(new Set(list.map((x) => x.id)).size, list.length, 'id が重なっていない');
@@ -29,7 +29,7 @@ test('マスターの件数（第3-7章）', () => {
 });
 
 test('既定値：ε=0.02、弱1.2・強2（2026-12-05 ユーザー決定）、記載なしは強、経験尤度 w=0.5・alpha=0.5', () => {
-  assert.deepEqual(opts, { epsilon: 0.02, weak: 1.2, strong: 2, plainLevel: 'strong', empW: 0.5, empAlpha: 0.5 });
+  assert.deepEqual(opts, { epsilon: 0.02, weak: 1.2, strong: 2, plainLevel: 'strong', empW: 0.5, empAlpha: 0.5, introDefault: [0.9, 0.9, 0.9, 0.8, 0.8, 0.8] });
 });
 
 test('以上：「設定6確定」でも他の設定は0にならず ε', () => {
@@ -73,7 +73,11 @@ test('ユニバプレート・カード・キャラ紹介', () => {
   closeVec(charaIntroVector(5, opts), [1, 1, 1, 1.2, 1.2, 1.2]);
   closeVec(charaIntroVector(6, opts), [1, 1, 1, 2, 2, 2]);
   assert.deepEqual(charaIntroVector(9, opts), [EPS, EPS, EPS, EPS, 1, 1]);
-  for (const n of [1, 2, 3, 4]) assert.equal(charaIntroVector(n, opts), null, `パターン${n}はデフォルト（計算に入れない）`);
+  // デフォルト（0＝①〜④のどれか、①〜④）は体感の割合（設定1〜3＝90%、4〜6＝80%。2026-12-05 ユーザー）
+  for (const n of [0, 1, 2, 3, 4]) closeVec(charaIntroVector(n, opts), [0.9, 0.9, 0.9, 0.8, 0.8, 0.8]);
+  assert.deepEqual(CHARA_INTRO_DEFAULT_IDS, [0, 1, 2, 3, 4]);
+  closeVec(charaIntroVector(0, eventOptions({ introDefaultPct: [95, 94, 93, 92, 91, 90] })), [0.95, 0.94, 0.93, 0.92, 0.91, 0.9]);
+  closeVec(charaIntroVector(0, eventOptions({ introDefaultPct: [1, 2] })), [0.9, 0.9, 0.9, 0.8, 0.8, 0.8]); // 壊れた設定は既定
   assert.equal(charaIntroVector(10, opts), null);
 });
 

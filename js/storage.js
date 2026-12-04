@@ -7,7 +7,9 @@
 //   ブラウザでは browserStore()、node のテストでは memoryStore() を使う。
 // - sanitize は例外を投げない。壊れた値は既定値に直し、直したことを warnings に残す。
 
-import { SPEC_VERSION, CALC_DEFAULTS, AT_DIRECT_DENOM, PT_EARLY, PT_VALUES, EPISODE_CHARAS } from './spec.js';
+import {
+  SPEC_VERSION, CALC_DEFAULTS, AT_DIRECT_DENOM, AT_RETURN_PCT, INTRO_DEFAULT_PCT, PT_EARLY, PT_VALUES, EPISODE_CHARAS,
+} from './spec.js';
 import { BIG_END_IDS, AT_END_IDS, PLATE_IDS, CARD_IDS, CHARA_INTRO_IDS, isValidStoryPrefix } from './events.js';
 
 export const APP_ID = 'slotnavi';
@@ -63,6 +65,10 @@ export function defaultSettings() {
     atDirectRate: [...AT_DIRECT_DENOM],
     atDirectMorning: false,
     atDirectColumn: 'hint',
+    /** 引き戻し率（%。設定1〜6）。2026-12-05 追加（推測値） */
+    atReturnPct: [...AT_RETURN_PCT],
+    /** STORYキャラ紹介のデフォルト（①〜④）の割合（%。設定1〜6）。2026-12-05 追加（本人の体感） */
+    introDefaultPct: [...INTRO_DEFAULT_PCT],
     ptEarly: { ...PT_EARLY },
     exchangeYen: 20,
     lendYen: 20,
@@ -277,6 +283,9 @@ export function sanitizeSettings(raw, warnings = []) {
   else { out.atDirectRate = d.atDirectRate; if (s.atDirectRate !== undefined) w('atDirectRate を既定に戻しました'); }
   out.atDirectMorning = bool(s.atDirectMorning, d.atDirectMorning, 'atDirectMorning', w);
   out.atDirectColumn = oneOf(s.atDirectColumn, ['hint', 'number'], d.atDirectColumn, 'atDirectColumn', w);
+  // 引き戻し率・キャラ紹介のデフォルトの割合（0.4.1 で追加。古いデータにはないので既定値で補う＝format はそのまま）
+  out.atReturnPct = sixPct(s.atReturnPct, 0.1, 99.9, d.atReturnPct, 'atReturnPct', w);
+  out.introDefaultPct = sixPct(s.introDefaultPct, 1, 100, d.introDefaultPct, 'introDefaultPct', w);
   out.ptEarly = {
     low: num(s.ptEarly?.low, 0.001, 0.999, d.ptEarly.low, 'ptEarly.low', w),
     high: num(s.ptEarly?.high, 0.001, 0.999, d.ptEarly.high, 'ptEarly.high', w),
@@ -588,6 +597,14 @@ function toNum(x) {
   if (typeof x === 'number') return x;
   if (typeof x === 'string' && x.trim() !== '') return Number(x);
   return NaN;
+}
+/** 設定1〜6の6つの%。どれかが数でない・範囲外なら、全部を既定に戻す（未入力＝undefined は黙って既定） */
+function sixPct(v, min, max, def, name, warn) {
+  if (v === undefined) return [...def];
+  const a = Array.isArray(v) && v.length === 6 ? v.map(toNum) : null;
+  if (a && a.every((x) => Number.isFinite(x) && x >= min && x <= max)) return a;
+  warn(`${name} を既定に戻しました`);
+  return [...def];
 }
 function num(v, min, max, def, name, warn) {
   if (v === undefined) return def;

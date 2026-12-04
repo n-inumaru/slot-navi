@@ -4,7 +4,8 @@
 // 対数で足して、最後に log-sum-exp で戻す（桁あふれ・NaN を出さない）。
 // 判定は2列：
 //   number（数字のみ）＝ 弱チェリー・スイカ→CZ・ボーナス初当たり・ボーナス→AT当選・エピボのキャラ・みたま発展→AT・推定モード
-//   hint（示唆込み）  ＝ 上に、BIG／AT終了画面・ユニバプレート・カード・STORY の順・キャラ紹介・AT直撃・当選pt台 を足す
+//   hint（示唆込み）  ＝ 上に、BIG／AT終了画面・ユニバプレート・カード・STORY の順・キャラ紹介・AT直撃・引き戻し・当選pt台 を足す
+//   （2026-12-05、0.4.1：引き戻し率（推測値・重み0.5）と、キャラ紹介のデフォルト（体感の割合）を足した）
 // AT直撃は設定 atDirectColumn＝'number' のときだけ「数字のみ」にも入る。当選pt・示唆は「数字のみ」に入れない。
 // 2026-12-05 フェーズ4：ボーナスとATの重なりを直した（第4-1章）。AT初当たり＝ボーナス経由＋AT直撃 なので、
 //   「ボーナス初当たり」（通常時Gのうち）・「ボーナス→AT当選」（ボーナスのうち。エピボはAT確定）・「AT直撃」（通常時Gのうち）
@@ -15,9 +16,9 @@ import {
   EPISODE_CHARAS, EPISODE_PROB, MITAMA_AT_PCT, MODE_PROB, MODE_BONUS_PROB, CALC_DEFAULTS,
 } from './spec.js';
 import {
-  eventOptions, bigEndVector, atEndVector, plateVector, cardVector, charaIntroVector, storyVector,
+  eventOptions, bigEndVector, atEndVector, plateVector, cardVector, charaIntroVector, storyVector, CHARA_INTRO_DEFAULT_IDS,
 } from './events.js';
-import { sanitizeSettings, BONUS_KINDS, AT_CERTAIN_KINDS, EARLY_VIA, periodSegments } from './storage.js';
+import { sanitizeSettings, BONUS_KINDS, AT_CERTAIN_KINDS, EARLY_VIA, periodSegments, isAtWin } from './storage.js';
 
 export const COLUMNS = Object.freeze(['number', 'hint']);
 export const COLUMN_LABELS = Object.freeze({ number: '数字のみ', hint: '示唆込み' });
@@ -39,6 +40,7 @@ export const ITEM_DEFS = Object.freeze([
   { id: 'story', label: 'STORYの順', group: 'hint' },
   { id: 'charaIntro', label: 'STORYキャラ紹介', group: 'hint' },
   { id: 'atDirect', label: 'AT直撃（本人の実践値）', group: 'provisional' },
+  { id: 'atReturn', label: '引き戻し（推測値・重み0.5）', group: 'provisional' },
   { id: 'pt', label: '当選pt台（集計・重み0.5）', group: 'provisional' },
 ].map((d) => Object.freeze(d)));
 
@@ -174,6 +176,25 @@ export function countFirstHits(machine) {
     at: atRecorded + atAdjust, atRecorded, atAdjust,
     bonusAt: bonusAtRecorded + atAdjust, bonusAtRecorded, bonusAtUnknown, epi,
   };
+}
+
+/**
+ * 引き戻しの回数（2026-12-05、0.4.1）。引き戻し率＝引き戻し回数 k ÷ AT終了回数 n。
+ * AT はボーナス経由・直撃（当たりの記録で AT当選のもの）で始まり、引き戻しのたびに続く。
+ * n ＝ k ＋「引き戻しなしで終わった回数」。引き戻しなしで終わったと分かるのは、そのあとに当たりを記録したとき。
+ * 最後の AT当選のあとに当たりの記録がなければ、いま AT中か引き戻しの結果待ちかもしれないので、その最後の1回は数えない（pending）。
+ * ボーナス経由・直撃の AT が1つもない（引き戻しの記録だけ）ときは n＝0（打ち始める前の AT からの引き戻しなど、元の AT がない）。
+ * 当たりの順は hits の並び（記録した順）。
+ * @returns {{k:number, n:number, chains:number, pending:boolean}}
+ */
+export function countReturns(machine) {
+  const hits = arr(machine?.hits);
+  const k = arr(machine?.ats).filter((a) => a?.trigger === 'return').length;
+  let chains = 0; let last = -1;
+  hits.forEach((h, i) => { if (isAtWin(h)) { chains++; last = i; } });
+  if (chains === 0) return { k, n: 0, chains: 0, pending: false };
+  const pending = last === hits.length - 1;
+  return { k, n: k + chains - (pending ? 1 : 0), chains, pending };
 }
 
 /**
@@ -505,7 +526,10 @@ export function buildItems(machine, settings, warnings = []) {
   addVectors('plate', ats.filter((a) => a?.plate).map((a) => plateVector(a.plate, opts)));
   addVectors('card', ats.flatMap((a) => arr(a?.cards)).map((c) => cardVector(c, opts)));
   addVectors('story', ats.flatMap((a) => arr(a?.stories)).filter((s) => Array.isArray(s) && s.length > 0).map((s) => storyVector(s, opts)));
-  addVectors('charaIntro', ats.flatMap((a) => arr(a?.charaIntro)).map((n) => charaIntroVector(n, opts)));
+  // キャラ紹介：⑤〜⑨は示唆、デフォルト（①〜④）は体感の割合（0.4.1 から数える）
+  const intros = ats.flatMap((a) => arr(a?.charaIntro));
+  addVectors('charaIntro', intros.map((n) => charaIntroVector(n, opts)));
+  items.get('charaIntro').detail.defaults = intros.filter((n) => CHARA_INTRO_DEFAULT_IDS.includes(n)).length;
 
   // 13. AT直撃（本人の実践値。通常時Gが入っているときだけ。朝一区間の直撃は既定で外す）
   {
@@ -522,6 +546,18 @@ export function buildItems(machine, settings, warnings = []) {
     if (!(normalG > 0)) it.note = '通常時Gが未入力（入れたときだけ計算する）';
     else if (k > normalG) { it.note = '回数がG数を超えている'; warnings.push('AT直撃の回数が通常時Gを超えています'); }
     else use('atDirect', binomialLogLik(k, normalG, settings.atDirectRate.map((x) => 1 / x)), k);
+  }
+
+  // 13b. 引き戻し（推測値・既定の重み0.5。示唆込みの列だけ）：AT終了 n回のうち引き戻し k回。二項
+  {
+    const it = items.get('atReturn');
+    it.weight = W.atReturn;
+    const r = countReturns(machine);
+    const rate = settings.atReturnPct.map((x) => x / 100);
+    it.detail = { ...r, rate };
+    if (r.chains === 0) it.note = r.k ? 'ボーナス経由・直撃のATの記録がない（引き戻しだけでは数えない）' : 'ATの記録がない';
+    else if (r.n === 0) it.note = 'ATがまだ終わっていない（引き戻しの結果待ち）';
+    else use('atReturn', binomialLogLik(r.k, r.n, rate), r.n);
   }
 
   // 14. 当選pt台（100〜299pt台で当たったかの2択。0台・900台・天井は中立）

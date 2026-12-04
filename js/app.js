@@ -19,7 +19,7 @@ import * as atView from './view-at.js';
 import * as resultView from './view-result.js';
 import { actions as settingsActions } from './view-settings.js';
 
-export const APP_VERSION = '0.4.0';
+export const APP_VERSION = '0.4.1';
 
 const TABS = ['total', 'normal', 'bonus', 'at', 'result'];
 const VIEWS = { total: totalView, normal: normalView, bonus: bonusView, at: atView, result: resultView };

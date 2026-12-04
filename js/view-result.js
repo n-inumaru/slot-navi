@@ -30,12 +30,14 @@ function itemDetail(it) {
     case 'bonus': return `${d.k}回 ／ 通常時 ${d.n}G`;
     case 'atPerBonus': return `AT当選 ${d.k} ／ ボーナス ${d.n}回${d.epi ? `（エピボ ${d.epi}回はAT確定）` : ''}${d.unknown ? `・AT当選が未入力の ${d.unknown}回は「なし」として数える` : ''}`;
     case 'atDirect': return `${d.k}回 ／ 通常時 ${d.n}G${d.morningExcluded ? `（朝一 ${d.morningExcluded}回は除く）` : ''}`;
+    case 'atReturn': return `引き戻し ${d.k}回 ／ AT終了 ${d.n}回${d.pending ? '（いまのATは結果待ちなので数えない）' : ''}`;
+    case 'charaIntro': return `${it.count}回${d.defaults ? `（うちデフォルト ${d.defaults}回）` : ''}`;
     case 'pt': return `100〜299pt台 ${d.early}回・300〜899pt台 ${d.late}回${d.rareLate ? `（うちCZ・レア役で300pt台以上 ${d.rareLate}回）` : ''}`;
     case 'episode': return `${it.count}回${d.excluded ? `（集計外 ${d.excluded}）` : ''}`;
     case 'mode': return `${it.count}回${d.merged ? `（同じ抽選の結果を見ている ${d.merged}区間は1回にまとめた）` : ''}`;
     case 'card': return `${it.count}枚`;
     case 'story': return `${it.count}回（途中までは表の並びの平均）`;
-    case 'atEnd': case 'plate': case 'charaIntro': case 'bigEnd': return `${it.count}回`;
+    case 'atEnd': case 'plate': case 'bigEnd': return `${it.count}回`;
     default: return `${it.count}件`;
   }
 }

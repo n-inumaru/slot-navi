@@ -71,6 +71,7 @@ function html(s, appVersion, wake = { supported: false, on: false }) {
       ${num('weights.mitama', 'みたま発展', s.weights.mitama)}
       ${num('weights.mode', '推定モード', s.weights.mode)}
       ${num('weights.atDirect', 'AT直撃', s.weights.atDirect)}
+      ${num('weights.atReturn', '引き戻し', s.weights.atReturn, { hint: '推測値なので0.5' })}
     </div>
 
     <h3 class="sec-title">示唆（仮の数字）</h3>
@@ -81,6 +82,8 @@ function html(s, appVersion, wake = { supported: false, on: false }) {
       ${num('empirical.w', '終了画面の集計の重み', s.empirical.w)}
       ${num('empirical.alpha', '集計の水増し α', s.empirical.alpha)}
     </div>
+    ${six('introDefaultPct', 'キャラ紹介のデフォルト（①〜④）の割合 %（体感）', s.introDefaultPct)}
+    <p class="hint">キャラ紹介のうち、デフォルトが出る割合。全部同じ数にすると、デフォルトは判別に効きません。</p>
 
     <h3 class="sec-title">推定モードの自信度 c（0〜1）</h3>
     <div class="num-grid cols-3">
@@ -91,6 +94,10 @@ function html(s, appVersion, wake = { supported: false, on: false }) {
 
     <h3 class="sec-title">AT直撃（本人の実践値。通常時Gあたり 1/x）</h3>
     ${six('atDirectRate', 'AT直撃 1/x', s.atDirectRate)}
+
+    <h3 class="sec-title">引き戻し率（ブログの推測値。引き戻し÷AT終了）</h3>
+    ${six('atReturnPct', '引き戻し率 %', s.atReturnPct)}
+    <p class="hint">既定は推測値（設定1・2＝5〜7%、3・4＝8〜10%、5・6＝12〜15%）の真ん中。解析サイトに設定別の値はありません。</p>
 
     <h3 class="sec-title">当選pt台（推定設定ごとの集計・追試なし）</h3>
     <div class="num-grid cols-3">

@@ -55,7 +55,9 @@ test('初期データの形（設計書の第8章）', () => {
   assert.equal(m.createdAt, '2026-12-05T10:30:00');
   const s = d.settings;
   assert.deepEqual(s.prior, [1, 1, 1, 1, 1, 1]);
-  assert.deepEqual(s.weights, { bonus: 1, atPerBonus: 1, cherry: 1, czSuika: 1, episode: 1, mitama: 1, mode: 1, atDirect: 1 });
+  assert.deepEqual(s.weights, { bonus: 1, atPerBonus: 1, cherry: 1, czSuika: 1, episode: 1, mitama: 1, mode: 1, atDirect: 1, atReturn: 0.5 });
+  assert.deepEqual(s.atReturnPct, [6, 6, 9, 9, 13.5, 13.5], '引き戻し率（推測値の真ん中。0.4.1）');
+  assert.deepEqual(s.introDefaultPct, [90, 90, 90, 80, 80, 80], 'キャラ紹介のデフォルトの割合（体感。0.4.1）');
   assert.deepEqual(s.advice, { keep: 102, stop: 100 });
   assert.equal(s.firstHitUse, undefined, '「どちらか一方だけ使う」はなくした（重なりを直したため）');
   assert.equal(s.epsilon, 0.02);
@@ -456,4 +458,22 @@ test('CZ経由の AT（0.3.0 までの記録）は読み込むときに外す。
   assert.equal(createAt({ id: 'x' }).trigger, 'return', '既定は引き戻し');
   // もう一度読んでも直すところはない
   assert.deepEqual(sanitize(r.data, NOW).warnings, []);
+});
+
+test('引き戻し率・キャラ紹介のデフォルトの割合（0.4.1）：前の版の設定にはないので既定（注意なし）。壊れていたら既定に戻して注意', () => {
+  const old = { ...defaultSettings() };
+  delete old.atReturnPct;
+  delete old.introDefaultPct;
+  const w = [];
+  const s = sanitizeSettings(old, w);
+  assert.deepEqual(s.atReturnPct, [6, 6, 9, 9, 13.5, 13.5]);
+  assert.deepEqual(s.introDefaultPct, [90, 90, 90, 80, 80, 80]);
+  assert.equal(s.weights.atReturn, 0.5);
+  assert.deepEqual(w, []);
+  const w2 = [];
+  const bad = sanitizeSettings({ ...defaultSettings(), atReturnPct: [0, 6, 9, 9, 13.5, 13.5], introDefaultPct: [90, 'x', 90, 80, 80, 80] }, w2);
+  assert.deepEqual(bad.atReturnPct, [6, 6, 9, 9, 13.5, 13.5]);
+  assert.deepEqual(bad.introDefaultPct, [90, 90, 90, 80, 80, 80]);
+  assert.deepEqual(w2, ['settings.atReturnPct を既定に戻しました', 'settings.introDefaultPct を既定に戻しました']);
+  assert.deepEqual(sanitizeSettings({ atReturnPct: ['5', 5, 8, 8, 12, 12] }, []).atReturnPct, [5, 5, 8, 8, 12, 12]);
 });

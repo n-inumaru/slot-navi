@@ -107,7 +107,8 @@ ok((await text('#total-g')) === '300', '+100 を3回 → 300G');
 await page.click('[data-action="tg-add"][data-v="500"]');
 await page.click('[data-action="tg-add"][data-v="-50"]');
 ok((await text('#total-g')) === '750', '+500・−50 → 750G');
-ok(await page.locator('.toast.show .toast-btn').isVisible(), 'お知らせに［元に戻す］が出る');
+// お知らせは次の描画（requestAnimationFrame）で出るので、出るまで待つ（すぐ確かめると、たまに間に合わない）
+ok(await page.waitForSelector('.toast.show .toast-btn', { state: 'visible', timeout: 3000 }).then(() => true, () => false), 'お知らせに［元に戻す］が出る');
 await page.click('.toast .toast-btn');
 ok((await text('#total-g')) === '800', 'お知らせの［元に戻す］→ 800G');
 await page.click('#undo-btn');
@@ -287,9 +288,11 @@ ok(JSON.stringify((await cur()).ats.find((a) => a.id === bonusAt.id).cards) === 
 await page.click('#sheet [data-action="at-end"][data-v="at-magius"]');
 await page.click('#sheet [data-action="at-plate"][data-v="gold"]');
 await page.click('#sheet [data-action="intro-add"][data-v="6"]');
-ok((await page.locator('#sheet [data-action="intro-add"]').count()) === 5, 'キャラ紹介のボタンは⑤〜⑨の5つ');
+await page.click('#sheet [data-action="intro-add"][data-v="0"]');
+ok((await page.locator('#sheet [data-action="intro-add"]').count()) === 6, 'キャラ紹介のボタンはデフォルト（①〜④のどれか）と⑤〜⑨の6つ');
+ok((await text('#intro-chips')).includes('デフォルト') && (await text('#sheet [data-action="intro-add"][data-v="0"]')).includes('×1'), 'デフォルトも記録できる（0.4.1）');
 const atNow = (await cur()).ats.find((a) => a.id === bonusAt.id);
-ok(atNow.endScreen === 'at-magius' && atNow.plate === 'gold' && JSON.stringify(atNow.charaIntro) === '[6]', 'AT終了画面・プレート・キャラ紹介が保存される');
+ok(atNow.endScreen === 'at-magius' && atNow.plate === 'gold' && JSON.stringify(atNow.charaIntro) === '[6,0]', 'AT終了画面・プレート・キャラ紹介（デフォルトは 0）が保存される');
 const sheetSmall = await page.evaluate(() => [...document.querySelectorAll('#sheet button')].filter((b) => {
   const r = b.getBoundingClientRect();
   return r.width > 0 && r.height < 48 - 0.5;
@@ -311,6 +314,7 @@ await sheetClosed();
 mm = await cur();
 ok(mm.ats.some((a) => a.trigger === 'return' && a.cards[0] === 'card-fukurou'), '引き戻しのATに示唆が入る');
 ok((await text('#view')).includes('AT初当たり 3回'), '引き戻しは AT初当たりに数えない（3回のまま）');
+ok((await text('#h-at-list ~ .card-sub')).includes('引き戻し 1回') && (await page.locator('#at-effects [data-item="atReturn"]').count()) === 1, '引き戻しの回数と、引き戻し率の効きの欄が出る（0.4.1）');
 const ret = mm.ats.find((a) => a.trigger === 'return');
 await page.click(`.view [data-action="at-open"][data-id="${ret.id}"]`);
 await sheetOpen();
@@ -331,6 +335,7 @@ for (const id of ['story', 'card', 'atEnd', 'plate', 'charaIntro', 'pt', 'mode']
   ok(await page.locator(`.effect-row[data-item="${id}"]`).isVisible(), `項目ごとの効きに ${id}`);
 }
 ok((await text('.effect-row[data-item="story"]')).includes('示唆込みだけ'), 'STORY は示唆込みの列だけ');
+ok((await text('.effect-row[data-item="charaIntro"]')).includes('うちデフォルト 1回'), 'キャラ紹介の効きに、デフォルトの回数（0.4.1）');
 ok((await text('.effect-row[data-item="pt"]')).includes('CZ・レア役で300pt台以上 1回'), '当選pt：強チェリー 400pt台は「100〜299pt台ではない」に数える');
 ok((await text('.notes')).includes('非公式の解析値') && (await text('.notes')).includes('本人の実践値') && (await text('.notes')).includes('推定設定ごとの集計（追試なし）'), '注意書き（非公式・実践値・集計）');
 await shot('result', true);

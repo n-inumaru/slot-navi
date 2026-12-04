@@ -1,5 +1,6 @@
 // AT中タブ（フェーズ3。設計書の第7章「AT中」）：ATの記録の一覧と、ATの詳細シート
-// 詳細シート：STORYの順（途中まで可・複数回）・エンディングのカード（複数枚）・AT終了画面・ユニバプレート・STORYキャラ紹介（⑤〜⑨）
+// 詳細シート：STORYの順（途中まで可・複数回）・エンディングのカード（複数枚）・AT終了画面・ユニバプレート・STORYキャラ紹介（デフォルト・⑤〜⑨）
+// 2026-12-05（0.4.1）：キャラ紹介のデフォルト（①〜④のどれか）も記録して数える。引き戻しの回数は「引き戻し率」として判別に使う（示唆込み）
 // 入れた内容は押すたびに保存する（ホールで、シートを閉じてしまっても消えないように）。計算は engine.js（示唆込みの列）。
 // AT の契機：ボーナス経由・直撃は当たりの記録から自動（syncAtRecords）。引き戻しはここで追加（初当たりに数えない）。
 // CZ で当たるのはボーナスなので、CZ経由の AT はない（前の版の記録は読み込むときに外す。2026-12-05 ユーザー指摘）。
@@ -17,7 +18,13 @@ const PLATE_MAP = new Map(PLATES.map((s) => [s.id, s]));
 const CARD_MAP = new Map(CARDS.map((s) => [s.id, s]));
 const INTRO_MAP = new Map(CHARA_INTROS.map((s) => [s.id, s]));
 /** AT中の示唆の項目（engine の ITEM_DEFS の id） */
-const AT_ITEMS = ['story', 'card', 'atEnd', 'plate', 'charaIntro'];
+const AT_ITEMS = ['story', 'card', 'atEnd', 'plate', 'charaIntro', 'atReturn'];
+/** 効きの欄の回数の書き方 */
+const effectCount = (it) => {
+  if (it.id === 'card') return `${it.count}枚`;
+  if (it.id === 'atReturn') return `引き戻し ${it.detail.k}回／AT終了 ${it.detail.n}回`;
+  return `${it.count}件`;
+};
 
 const arrow = (s) => (Array.isArray(s) ? s : [...String(s)]).join('→');
 
@@ -28,7 +35,7 @@ export function atSummary(a) {
   if (a.cards.length) parts.push(`カード ${a.cards.length}枚`);
   if (a.endScreen) parts.push(`終了画面：${END_MAP.get(a.endScreen)?.label ?? '?'}`);
   if (a.plate) parts.push(`プレート：${PLATE_MAP.get(a.plate)?.label ?? '?'}`);
-  if (a.charaIntro.length) parts.push(`キャラ紹介 ${a.charaIntro.map((n) => INTRO_MAP.get(n)?.label ?? '?').join('')}`);
+  if (a.charaIntro.length) parts.push(`キャラ紹介 ${a.charaIntro.map((n) => INTRO_MAP.get(n)?.label ?? '?').join(' ')}`);
   return parts.length ? parts.join('・') : 'AT中の示唆 未入力';
 }
 
@@ -61,9 +68,10 @@ export function render(ctx) {
   const c = countFirstHits(m);
   const list = m.ats.map((a, i) => ({ a, no: i + 1 })).reverse();
   const effects = AT_ITEMS.map((id) => ctx.result.items.find((it) => it.id === id)).filter(Boolean);
+  const returns = m.ats.filter((a) => a.trigger === 'return').length;
   return `
   <section class="card" aria-labelledby="h-at-list">
-    <div class="card-head"><h2 id="h-at-list">ATの記録</h2><span class="card-sub">${m.ats.length}件・AT初当たり ${c.at}回</span></div>
+    <div class="card-head"><h2 id="h-at-list">ATの記録</h2><span class="card-sub">${m.ats.length}件・AT初当たり ${c.at}回・引き戻し ${returns}回</span></div>
     ${list.length === 0 ? '<p class="muted">まだありません。ボーナスで「AT当選あり」・AT直撃を記録すると、ここに出ます。</p>' : `<ul class="rows" id="at-list">${list.map(({ a, no }) => {
       const h = a.hitId ? hitMap.get(a.hitId) : null;
       return `<li><button type="button" class="row" data-action="at-open" data-id="${esc(a.id)}">
@@ -75,14 +83,15 @@ export function render(ctx) {
     }).join('')}</ul>`}
     <button type="button" class="btn btn-block mt-12" data-action="at-add-return">${icon('plus')}引き戻しのATを追加</button>
     <p class="hint">タップして、AT中の示唆（STORYの順・エンディングのカード・AT終了画面・ユニバプレート・キャラ紹介）を入れます。ボーナス経由・直撃のATは、元の当たりから自動で作ります。引き戻しは初当たりに数えません（示唆は数えます）。</p>
+    <p class="hint">引き戻しの回数は「引き戻し率」（引き戻し÷AT終了）として判別に使います（示唆込みの列・推測値）。セット継続・特殊セット継続は引き戻しではありません（ATの続き）。いまのATは、終わって次の当たりを記録するまで数えません。</p>
   </section>
 
   <section class="card" aria-labelledby="h-at-effect">
     <div class="card-head"><h2 id="h-at-effect">AT中の示唆の効き</h2><span class="card-sub">示唆込みの列</span></div>
     <dl class="kv" id="at-effects">${effects.map((it) => `<div data-item="${esc(it.id)}"><dt>${esc(it.label)}</dt><dd>${it.used
-      ? `<b class="${it.effect61 >= 0 ? 'pos-text' : 'neg-text'}">${ratioText(it.effect61)}</b> <span class="muted">${it.count}${it.id === 'card' ? '枚' : '件'}</span>`
-      : '<span class="muted">入力なし</span>'}</dd></div>`).join('')}</dl>
-    <p class="hint">設定6が設定1より何倍出やすいか（数字のみの列には入りません）。示唆の倍率（弱1.2・強2）は仮の数字です。くわしくは「判別」タブ。</p>
+      ? `<b class="${it.effect61 >= 0 ? 'pos-text' : 'neg-text'}">${ratioText(it.effect61)}</b> <span class="muted">${esc(effectCount(it))}</span>`
+      : `<span class="muted">${esc(it.id === 'atReturn' && it.note ? it.note : '入力なし')}</span>`}</dd></div>`).join('')}</dl>
+    <p class="hint">設定6が設定1より何倍出やすいか（数字のみの列には入りません）。示唆の倍率（弱1.2・強2）・キャラ紹介のデフォルトの割合（体感）・引き戻し率（推測値）は仮の数字です。くわしくは「判別」タブ。</p>
   </section>`;
 }
 
@@ -147,14 +156,17 @@ function sheetHtml(ctx) {
     <h3 class="sec-title">STORYキャラ紹介</h3>
     <div class="chip-list" id="intro-chips">${a.charaIntro.length ? a.charaIntro.map((n, k) => `
       <button type="button" class="chip" data-action="intro-del" data-i="${k}" aria-label="キャラ紹介 ${esc(INTRO_MAP.get(n)?.label)} を消す">${esc(INTRO_MAP.get(n)?.label)} ${icon('close')}</button>`).join('') : '<p class="muted">まだありません</p>'}</div>
-    <div class="choices cols-1">${CHARA_INTROS.filter((c) => c.hint).map((c) => {
-      const n = countOf(a.charaIntro, c.id);
+    <div class="choices cols-1">${CHARA_INTROS.filter((c) => c.hint || c.id === 0).map((c) => {
+      const n = c.id === 0 ? a.charaIntro.filter((x) => INTRO_MAP.get(x)?.isDefault).length : countOf(a.charaIntro, c.id);
+      const label = c.id === 0 ? 'デフォルト（①〜④のどれか）' : `${c.label} ${c.meaning}`;
+      const dp = ctx.settings.introDefaultPct;
+      const sub = c.id === 0 ? `示唆なしの並び。低設定にやや多い（体感：設定1で${dp[0]}%・設定6で${dp[5]}%）` : c.chars;
       return `<button type="button" class="choice" data-action="intro-add" data-v="${c.id}">
-        <span class="choice-label">${esc(c.label)} ${esc(c.meaning)}${n ? ` <span class="count-pill">×${n}</span>` : ''}</span><span class="choice-sub">${esc(c.chars)}</span></button>`;
+        <span class="choice-label">${esc(label)}${n ? ` <span class="count-pill">×${n}</span>` : ''}</span><span class="choice-sub">${esc(sub)}</span></button>`;
     }).join('')}</div>
-    <details class="more small"><summary>①〜④（デフォルト。計算に入れない）の見分け方</summary><ul class="plain-list">
-      ${CHARA_INTROS.filter((c) => !c.hint).map((c) => `<li>${esc(c.label)}：${esc(c.chars)}</li>`).join('')}</ul></details>
-    <p class="hint">ストーリーコンプリート後や、エンブリオ・イブ覚醒中に引いたストーリーで出ます。紹介されるキャラの順で見分けます。</p>
+    <details class="more small"><summary>①〜④（デフォルト）の見分け方</summary><ul class="plain-list">
+      ${CHARA_INTROS.filter((c) => c.isDefault && c.id > 0).map((c) => `<li>${esc(c.label)}：${esc(c.chars)}</li>`).join('')}</ul></details>
+    <p class="hint">ストーリーコンプリート後や、エンブリオ・イブ覚醒中に引いたストーリーで出ます。紹介されるキャラの順で見分けます。デフォルトでも最後に小さいキュゥべえが出たら⑨を押します。</p>
 
     <div class="sheet-actions sticky">
       ${a.hitId ? '' : `<button type="button" class="btn btn-danger" data-action="at-delete">${icon('trash')}このATを削除</button>`}
@@ -257,7 +269,7 @@ export const actions = {
   'at-end'(el, ctx) { const v = el.dataset.v || null; commitAt(ctx, (a) => { a.endScreen = v; }); },
   'at-plate'(el, ctx) { const v = el.dataset.v || null; commitAt(ctx, (a) => { a.plate = v; }); },
 
-  // STORYキャラ紹介（⑤〜⑨）
+  // STORYキャラ紹介（デフォルト＝0・⑤〜⑨）
   'intro-add'(el, ctx) {
     const n = Number(el.dataset.v);
     buzz();

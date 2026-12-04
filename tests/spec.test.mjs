@@ -7,7 +7,7 @@ import {
 } from '../js/spec.js';
 
 test('SPEC_VERSION', () => {
-  assert.equal(SPEC_VERSION, 'magireco-2026-12-05');
+  assert.equal(SPEC_VERSION, 'magireco-2026-12-05b');
 });
 
 test('設定別の表はどれも6つの正の数', () => {

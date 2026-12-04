@@ -8,9 +8,10 @@
 //   上の組み合わせは掛け算（同じ設定に ε が重なっても ε は1回だけ）
 // level：'weak'（弱）／'strong'（強）／'plain'（強弱の記載なし。設定 hintPlainLevel で弱か強に読む。既定は強）
 // BIG終了画面・AT終了画面の「濃厚」以外は、集計の経験尤度（16-5）を使う。
+// STORYキャラ紹介のデフォルト（①〜④）は、設定ごとのデフォルトの割合（本人の体感）を使う（2026-12-05、0.4.1）。
 
 import {
-  SETTINGS, CALC_DEFAULTS, NOTE_BIG_END, NOTE_AT_END,
+  SETTINGS, CALC_DEFAULTS, NOTE_BIG_END, NOTE_AT_END, INTRO_DEFAULT_PCT,
   BIG_END_GROUPS_OF_SETTING, AT_END_GROUPS_OF_SETTING, empiricalProbs,
 } from './spec.js';
 
@@ -78,13 +79,17 @@ export const CARDS = deepFreeze([
 
 /**
  * STORY のキャラ紹介（パターン①〜⑨。chars＝見分け方＝紹介されるキャラの順）。
- * ストーリーコンプリート後やエンブリオ・イブ覚醒中に引いたストーリーで出る。①〜④はデフォルト（計算に入れない）
+ * ストーリーコンプリート後やエンブリオ・イブ覚醒中に引いたストーリーで出る。
+ * ①〜④はデフォルト。2026-12-05（0.4.1）から数える（ユーザー決定）：高設定ほど⑤〜⑧が出やすいなら、そのぶんデフォルトは低設定に多い。
+ * デフォルトの割合は本人の体感（settings.introDefaultPct。既定 設定1〜3＝90%、4〜6＝80%）。
+ * 画面ではどのデフォルトかを選ばず、id 0（「デフォルト（①〜④のどれか）」）で記録する（①〜④の id も同じ扱い）
  */
 export const CHARA_INTROS = deepFreeze([
-  { id: 1, label: '①', chars: 'いろは→やちよ→鶴乃→フェリシア→さな', meaning: 'デフォルト', hint: null },
-  { id: 2, label: '②', chars: 'ももこ→レナ→かえで→みたま→黒江', meaning: 'デフォルト', hint: null },
-  { id: 3, label: '③', chars: '灯花→ねむ→天音姉妹→みふゆ→アリナ', meaning: 'デフォルト', hint: null },
-  { id: 4, label: '④', chars: 'まどか→さやか→マミ→杏子→ほむら', meaning: 'デフォルト', hint: null },
+  { id: 0, label: 'デフォルト', chars: '①〜④のどれか', meaning: 'デフォルト（低設定にやや多い・体感）', hint: null, isDefault: true },
+  { id: 1, label: '①', chars: 'いろは→やちよ→鶴乃→フェリシア→さな', meaning: 'デフォルト', hint: null, isDefault: true },
+  { id: 2, label: '②', chars: 'ももこ→レナ→かえで→みたま→黒江', meaning: 'デフォルト', hint: null, isDefault: true },
+  { id: 3, label: '③', chars: '灯花→ねむ→天音姉妹→みふゆ→アリナ', meaning: 'デフォルト', hint: null, isDefault: true },
+  { id: 4, label: '④', chars: 'まどか→さやか→マミ→杏子→ほむら', meaning: 'デフォルト', hint: null, isDefault: true },
   { id: 5, label: '⑤', chars: '①〜④のどれかの逆順', meaning: '高設定示唆（弱）', hint: { favor: [f('high', 'weak')] } },
   { id: 6, label: '⑥', chars: 'ももこ→やちよ→鶴乃→みふゆ→みたま', meaning: '高設定示唆（強）', hint: { favor: [f('high', 'strong')] } },
   { id: 7, label: '⑦', chars: 'いろは→うい→灯花→ねむ→アリナ', meaning: '高設定示唆（強）', hint: { favor: [f('high', 'strong')] } },
@@ -126,18 +131,23 @@ export const AT_END_IDS = Object.freeze(AT_END_SCREENS.map((o) => o.id));
 export const PLATE_IDS = Object.freeze(PLATES.map((o) => o.id));
 export const CARD_IDS = Object.freeze(CARDS.map((o) => o.id));
 export const CHARA_INTRO_IDS = Object.freeze(CHARA_INTROS.map((o) => o.id));
+/** キャラ紹介のデフォルト（0＝①〜④のどれか、①〜④）の id */
+export const CHARA_INTRO_DEFAULT_IDS = Object.freeze(CHARA_INTROS.filter((o) => o.isDefault).map((o) => o.id));
 
 // ---- 計算の設定 -------------------------------------------------------------
 
 /**
  * 設定（storage の settings）から、尤度ベクトルを作るための値を取り出す。足りない値は既定値。
  * @param {object} [settings]
- * @returns {{epsilon:number, weak:number, strong:number, plainLevel:'weak'|'strong', empW:number, empAlpha:number}}
+ * @returns {{epsilon:number, weak:number, strong:number, plainLevel:'weak'|'strong', empW:number, empAlpha:number, introDefault:number[]}}
  */
 export function eventOptions(settings = {}) {
   const s = settings || {};
   const d = CALC_DEFAULTS;
+  const intro = Array.isArray(s.introDefaultPct) && s.introDefaultPct.length === 6 && s.introDefaultPct.every((x) => Number.isFinite(x) && x > 0)
+    ? s.introDefaultPct : INTRO_DEFAULT_PCT;
   return {
+    introDefault: intro.map((x) => x / 100),
     epsilon: finiteOr(s.epsilon, d.epsilon),
     weak: finiteOr(s.hintWeights?.weak, d.hintWeights.weak),
     strong: finiteOr(s.hintWeights?.strong, d.hintWeights.strong),
@@ -222,10 +232,15 @@ export function cardVector(id, opts = eventOptions()) {
   return e ? hintVector(e.hint, opts) : null;
 }
 
-/** STORY のキャラ紹介（5〜9）→ 尤度ベクトル。不明は null */
+/**
+ * STORY のキャラ紹介 → 尤度ベクトル。不明は null。
+ * ⑤〜⑨は示唆（倍率）。デフォルト（0・①〜④）は、設定ごとのデフォルトの割合（体感。opts.introDefault）
+ */
 export function charaIntroVector(n, opts = eventOptions()) {
   const e = INTRO_MAP.get(Number(n));
-  return e ? hintVector(e.hint, opts) : null;
+  if (!e) return null;
+  if (e.isDefault) return [...(opts.introDefault ?? INTRO_DEFAULT_PCT.map((x) => x / 100))];
+  return hintVector(e.hint, opts);
 }
 
 // ---- STORY の順（途中まで可）------------------------------------------------

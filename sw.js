@@ -1,7 +1,7 @@
 // サービスワーカー：アプリのファイルをスマホに保存して、電波がなくても開けるようにする。
 // ファイルを変えたら VERSION を上げること（js/app.js の APP_VERSION と同じ値。上げないと、スマホに古いファイルが残る）。
 
-const VERSION = '0.4.0';
+const VERSION = '0.4.1';
 const CACHE = `slotnavi-${VERSION}`;
 const ASSETS = [
   './',
