@@ -324,7 +324,7 @@ export function buildItems(machine, settings, warnings = []) {
     }
     it.detail = { k, n: normalG, morningExcluded: morning, rate: [...settings.atDirectRate] };
     if (!(normalG > 0)) it.note = '通常時Gが未入力（入れたときだけ計算する）';
-    else if (k > normalG) it.note = '回数がG数を超えている';
+    else if (k > normalG) { it.note = '回数がG数を超えている'; warnings.push('AT直撃の回数が通常時Gを超えています'); }
     else use('atDirect', binomialLogLik(k, normalG, settings.atDirectRate.map((x) => 1 / x)), k);
   }
 
