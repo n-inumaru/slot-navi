@@ -1,11 +1,20 @@
 {
   "name": "slot-navi",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "ナビレコ：スマスロ マギアレコードの設定判別（ベイズ更新）PWA",
   "type": "module",
   "scripts": {
     "test": "node --test tests/",
-    "sim": "node tests/sim-report.mjs"
+    "sim": "node tests/sim-report.mjs",
+    "e2e": "node tests/e2e/e2e.mjs && node tests/e2e/e2e-webkit.mjs",
+    "e2e:chrome": "node tests/e2e/e2e.mjs",
+    "e2e:webkit": "node tests/e2e/e2e-webkit.mjs",
+    "screens": "node tests/e2e/screens.mjs",
+    "serve": "node tests/e2e/serve.mjs",
+    "icons": "node tools/make-icons.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.65.1"
   }
 }

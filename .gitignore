@@ -3,3 +3,5 @@ CLAUDE.md
 docs/
 node_modules/
 *.log
+# 調べもの用の一時ファイル
+tests/e2e/_*.mjs

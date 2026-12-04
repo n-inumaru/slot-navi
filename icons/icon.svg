@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#e24d8b"/>
+      <stop offset="1" stop-color="#5b3fd6"/>
+    </linearGradient>
+  </defs>
+  <rect id="base" width="512" height="512" rx="112" fill="url(#bg)"/>
+  <!-- 設定1〜6の棒（右ほど高い）。中央 60% に収める（maskable の安全域） -->
+  <g fill="#ffffff">
+    <rect x="140" y="300" width="30" height="62" rx="8" opacity="0.55"/>
+    <rect x="180" y="276" width="30" height="86" rx="8" opacity="0.62"/>
+    <rect x="220" y="250" width="30" height="112" rx="8" opacity="0.7"/>
+    <rect x="260" y="220" width="30" height="142" rx="8" opacity="0.8"/>
+    <rect x="300" y="188" width="30" height="174" rx="8" opacity="0.9"/>
+    <rect x="340" y="150" width="30" height="212" rx="8"/>
+  </g>
+  <!-- 小さな星（示唆） -->
+  <path d="M190 150l9 20 22 3-16 15 4 22-19-11-19 11 4-22-16-15 22-3z" fill="#fff3b0"/>
+  <rect x="130" y="372" width="252" height="10" rx="5" fill="#ffffff" opacity="0.85"/>
+</svg>
