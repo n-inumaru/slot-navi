@@ -1,0 +1,310 @@
+// 判別ナビ（仮）示唆演出のマスター（設計書の第3-7章）と、尤度ベクトルの作り方（第5-4章・16-5）
+//
+// 尤度ベクトルは [設定1, …, 設定6] の「出やすさの倍率」（掛け算する値。合計1でなくてよい）。
+// 示唆の書き方（hint）：
+//   { atLeast: n }                    設定n以上：n以上は 1、未満は ε
+//   { deny: [s, …] }                  否定：該当設定は ε、他は 1
+//   { favor: [{ set, level }, …] }    候補：集合内は m、集合外は 1（m は弱・強の仮の重み）
+//   上の組み合わせは掛け算（同じ設定に ε が重なっても ε は1回だけ）
+// level：'weak'（弱）／'strong'（強）／'plain'（強弱の記載なし。設定 hintPlainLevel で弱か強に読む）
+// BIG終了画面・AT終了画面の「濃厚」以外は、集計の経験尤度（16-5）を使う。
+
+import {
+  SETTINGS, CALC_DEFAULTS, NOTE_BIG_END, NOTE_AT_END,
+  BIG_END_GROUPS_OF_SETTING, AT_END_GROUPS_OF_SETTING, empiricalProbs,
+} from './spec.js';
+
+/** 候補の示唆で使う設定の集合 */
+export const HINT_SETS = Object.freeze({
+  s356: Object.freeze({ label: '設定3・5・6', settings: Object.freeze([3, 5, 6]) }),
+  s246: Object.freeze({ label: '設定2・4・6', settings: Object.freeze([2, 4, 6]) }),
+  odd: Object.freeze({ label: '奇数設定', settings: Object.freeze([1, 3, 5]) }),
+  even: Object.freeze({ label: '偶数設定', settings: Object.freeze([2, 4, 6]) }),
+  high: Object.freeze({ label: '高設定', settings: Object.freeze([4, 5, 6]) }),
+});
+
+export const LEVEL_LABELS = Object.freeze({ weak: '弱', strong: '強', plain: '強弱の記載なし' });
+
+const f = (set, level) => ({ set, level });
+
+// ---- マスター ---------------------------------------------------------------
+
+/** BIG終了画面（8種＋デフォルト）。empirical があるものは経験尤度、hint があるものは規則 */
+export const BIG_END_SCREENS = deepFreeze([
+  { id: 'big-default', label: 'デフォルト（示唆なし）', meaning: '示唆なし（集計では低設定にやや多い）', empirical: 'default' },
+  { id: 'big-iroha-felicia', label: 'いろは＆フェリシア', meaning: '設定3・5・6 示唆', empirical: 'hint356' },
+  { id: 'big-iroha-sana', label: 'いろは＆さな', meaning: '設定2・4・6 示唆', empirical: 'hint246' },
+  { id: 'big-iroha-yachiyo-tsuruno', label: 'いろは＆やちよ＆鶴乃', meaning: '高設定示唆（弱）', empirical: 'highWeak' },
+  { id: 'big-iroha-yachiyo-momoko', label: 'いろは＆やちよ＆ももこチーム', meaning: '高設定示唆（強）', empirical: 'highStrong' },
+  { id: 'big-swimsuit', label: '水着みかづき荘', meaning: '設定2以上', hint: { atLeast: 2 } },
+  { id: 'big-2nd-season', label: '2nd Season キービジュアル', meaning: '設定4以上', hint: { atLeast: 4 } },
+  { id: 'big-1st-season', label: '1st Season キービジュアル', meaning: '設定5以上', hint: { atLeast: 5 } },
+  { id: 'big-kyubey-small', label: '小さいキュゥべえ', meaning: '設定6', hint: { atLeast: 6 } },
+]);
+
+/** AT終了画面（3種＋デフォルト） */
+export const AT_END_SCREENS = deepFreeze([
+  { id: 'at-default', label: 'デフォルト（示唆なし）', meaning: '示唆なし（集計では低設定にやや多い）', empirical: 'default' },
+  { id: 'at-magius', label: 'マギウスメンバー', meaning: '設定3・5・6 示唆', empirical: 'hint356' },
+  { id: 'at-mikazuki', label: 'みかづき荘メンバー', meaning: '設定2・4・6 示唆', empirical: 'hint246' },
+  { id: 'at-madoka-iroha', label: 'まどか＆いろは', meaning: '設定6（確度：中。サイトにより画面名が違う）', hint: { atLeast: 6 } },
+]);
+
+/** ユニバプレート（確度：中。「管理人予想」と書くサイトあり）。「なし」は示唆なし（計算に入れない） */
+export const PLATES = deepFreeze([
+  { id: 'bronze', label: '銅', meaning: '設定2以上', hint: { atLeast: 2 } },
+  { id: 'silver', label: '銀', meaning: '設定3以上', hint: { atLeast: 3 } },
+  { id: 'gold', label: '金', meaning: '設定4以上', hint: { atLeast: 4 } },
+  { id: 'fireworks', label: '花火柄', meaning: '設定5以上', hint: { atLeast: 5 } },
+  { id: 'rainbow', label: '虹', meaning: '設定6', hint: { atLeast: 6 } },
+  { id: 'none', label: 'なし', meaning: '示唆なし', hint: null },
+]);
+
+/** エンディング中のカード（12種。1回のエンディングで複数枚出てよい） */
+export const CARDS = deepFreeze([
+  { id: 'card-zekkou-kaidan', label: '絶交階段のウワサ', meaning: '奇数設定示唆（弱）', hint: { favor: [f('odd', 'weak')] } },
+  { id: 'card-fukurou', label: 'フクロウの幸運水のウワサ', meaning: '奇数設定示唆（強）', hint: { favor: [f('odd', 'strong')] } },
+  { id: 'card-machibito', label: 'マチビト馬のウワサ', meaning: '偶数設定示唆（弱）', hint: { favor: [f('even', 'weak')] } },
+  { id: 'card-hitoribocchi', label: 'ひとりぼっちの最果てのウワサ', meaning: '偶数設定示唆（強）', hint: { favor: [f('even', 'strong')] } },
+  { id: 'card-kioku-museum', label: '記憶ミュージアムのウワサ', meaning: '高設定示唆（弱）', hint: { favor: [f('high', 'weak')] } },
+  { id: 'card-mannen-zakura', label: '万年桜のウワサ', meaning: '高設定示唆（強）', hint: { favor: [f('high', 'strong')] } },
+  { id: 'witch-sekichugyo', label: '石中魚の魔女', meaning: '設定2否定', hint: { deny: [2] } },
+  { id: 'witch-tachimimi', label: '立ち耳の魔女', meaning: '設定3否定', hint: { deny: [3] } },
+  { id: 'witch-furiko', label: '振子の魔女', meaning: '設定4否定', hint: { deny: [4] } },
+  { id: 'witch-iincho', label: '委員長の魔女', meaning: '設定1否定＋高設定示唆（弱）', hint: { deny: [1], favor: [f('high', 'weak')] } },
+  { id: 'witch-yodaka', label: 'ヨダカの魔女', meaning: '設定4否定＋高設定示唆（弱）', hint: { deny: [4], favor: [f('high', 'weak')] } },
+  { id: 'witch-butai', label: '舞台装置の魔女', meaning: '設定4以上', hint: { atLeast: 4 } },
+]);
+
+/** STORY のキャラ紹介（⑤〜⑨） */
+export const CHARA_INTROS = deepFreeze([
+  { id: 5, label: '⑤', meaning: '高設定示唆（弱）', hint: { favor: [f('high', 'weak')] } },
+  { id: 6, label: '⑥', meaning: '高設定示唆（強）', hint: { favor: [f('high', 'strong')] } },
+  { id: 7, label: '⑦', meaning: '高設定示唆（強）', hint: { favor: [f('high', 'strong')] } },
+  { id: 8, label: '⑧', meaning: '高設定示唆（強）', hint: { favor: [f('high', 'strong')] } },
+  { id: 9, label: '⑨（小さいキュゥべえ）', meaning: '設定5以上', hint: { atLeast: 5 } },
+]);
+
+/** STORY の話数順（5話の並び）。ここにない並びは示唆なし（全設定1） */
+export const STORY_ORDERS = deepFreeze([
+  { order: '12345', meaning: '奇数設定示唆（弱）', hint: { favor: [f('odd', 'weak')] } },
+  { order: '21345', meaning: '偶数設定示唆（弱）', hint: { favor: [f('even', 'weak')] } },
+  { order: '13245', meaning: '奇数設定示唆', hint: { favor: [f('odd', 'plain')] } },
+  { order: '31245', meaning: '奇数設定示唆', hint: { favor: [f('odd', 'plain')] } },
+  { order: '24135', meaning: '偶数設定示唆', hint: { favor: [f('even', 'plain')] } },
+  { order: '41235', meaning: '偶数設定示唆', hint: { favor: [f('even', 'plain')] } },
+  { order: '12354', meaning: '奇数設定示唆＋高設定示唆', hint: { favor: [f('odd', 'plain'), f('high', 'plain')] } },
+  { order: '13254', meaning: '奇数設定示唆＋高設定示唆', hint: { favor: [f('odd', 'plain'), f('high', 'plain')] } },
+  { order: '31254', meaning: '奇数設定示唆＋高設定示唆', hint: { favor: [f('odd', 'plain'), f('high', 'plain')] } },
+  { order: '21354', meaning: '偶数設定示唆＋高設定示唆', hint: { favor: [f('even', 'plain'), f('high', 'plain')] } },
+  { order: '24153', meaning: '偶数設定示唆＋高設定示唆', hint: { favor: [f('even', 'plain'), f('high', 'plain')] } },
+  { order: '41253', meaning: '偶数設定示唆＋高設定示唆', hint: { favor: [f('even', 'plain'), f('high', 'plain')] } },
+  { order: '51234', meaning: '設定2以上（設定1否定）', hint: { atLeast: 2 } },
+  { order: '52134', meaning: '設定2否定', hint: { deny: [2] } },
+  { order: '54213', meaning: '設定2否定', hint: { deny: [2] } },
+  { order: '53124', meaning: '設定3否定', hint: { deny: [3] } },
+  { order: '54312', meaning: '設定2以上＋高設定示唆', hint: { atLeast: 2, favor: [f('high', 'plain')] } },
+  { order: '54321', meaning: '設定5以上', hint: { atLeast: 5 } },
+]);
+
+const STORY_MAP = new Map(STORY_ORDERS.map((o) => [o.order, o]));
+const BIG_MAP = new Map(BIG_END_SCREENS.map((o) => [o.id, o]));
+const AT_MAP = new Map(AT_END_SCREENS.map((o) => [o.id, o]));
+const PLATE_MAP = new Map(PLATES.map((o) => [o.id, o]));
+const CARD_MAP = new Map(CARDS.map((o) => [o.id, o]));
+const INTRO_MAP = new Map(CHARA_INTROS.map((o) => [o.id, o]));
+
+export const BIG_END_IDS = Object.freeze(BIG_END_SCREENS.map((o) => o.id));
+export const AT_END_IDS = Object.freeze(AT_END_SCREENS.map((o) => o.id));
+export const PLATE_IDS = Object.freeze(PLATES.map((o) => o.id));
+export const CARD_IDS = Object.freeze(CARDS.map((o) => o.id));
+export const CHARA_INTRO_IDS = Object.freeze(CHARA_INTROS.map((o) => o.id));
+
+// ---- 計算の設定 -------------------------------------------------------------
+
+/**
+ * 設定（storage の settings）から、尤度ベクトルを作るための値を取り出す。足りない値は既定値。
+ * @param {object} [settings]
+ * @returns {{epsilon:number, weak:number, strong:number, plainLevel:'weak'|'strong', empW:number, empAlpha:number}}
+ */
+export function eventOptions(settings = {}) {
+  const s = settings || {};
+  const d = CALC_DEFAULTS;
+  return {
+    epsilon: finiteOr(s.epsilon, d.epsilon),
+    weak: finiteOr(s.hintWeights?.weak, d.hintWeights.weak),
+    strong: finiteOr(s.hintWeights?.strong, d.hintWeights.strong),
+    plainLevel: s.hintPlainLevel === 'strong' ? 'strong' : 'weak',
+    empW: finiteOr(s.empirical?.w, d.empirical.w),
+    empAlpha: finiteOr(s.empirical?.alpha, d.empirical.alpha),
+  };
+}
+
+/** 示唆の強さ（弱・強・記載なし）→ 倍率 m */
+export function levelMultiplier(level, opts) {
+  if (level === 'strong') return opts.strong;
+  if (level === 'weak') return opts.weak;
+  return opts.plainLevel === 'strong' ? opts.strong : opts.weak;
+}
+
+/**
+ * 示唆（hint）→ 尤度ベクトル（第5-4章）。hint が null なら null（示唆なし＝計算に入れない）。
+ * @param {{atLeast?:number, deny?:number[], favor?:{set:string, level:string}[]}|null} hint
+ * @param {ReturnType<typeof eventOptions>} opts
+ * @returns {number[]|null}
+ */
+export function hintVector(hint, opts = eventOptions()) {
+  if (!hint) return null;
+  const v = [1, 1, 1, 1, 1, 1];
+  const denied = new Set();
+  if (Number.isFinite(hint.atLeast)) for (const s of SETTINGS) if (s < hint.atLeast) denied.add(s);
+  if (Array.isArray(hint.deny)) for (const s of hint.deny) denied.add(s);
+  for (const s of denied) if (s >= 1 && s <= 6) v[s - 1] *= opts.epsilon;
+  if (Array.isArray(hint.favor)) {
+    for (const { set, level } of hint.favor) {
+      const m = levelMultiplier(level, opts);
+      for (const s of HINT_SETS[set].settings) v[s - 1] *= m;
+    }
+  }
+  return v;
+}
+
+const empCache = new Map();
+function empiricalTables(alpha) {
+  if (!empCache.has(alpha)) {
+    empCache.set(alpha, {
+      big: empiricalProbs(NOTE_BIG_END, BIG_END_GROUPS_OF_SETTING, alpha),
+      at: empiricalProbs(NOTE_AT_END, AT_END_GROUPS_OF_SETTING, alpha),
+    });
+  }
+  return empCache.get(alpha);
+}
+
+/** 経験尤度のベクトル（重み w をかけたもの＝p^w） */
+function empiricalVector(kind, category, opts) {
+  const p = empiricalTables(opts.empAlpha)[kind][category];
+  return p.map((x) => Math.pow(x, opts.empW));
+}
+
+/**
+ * BIG終了画面 → 尤度ベクトル。不明な id は null。
+ * デフォルト・3/5/6・2/4/6・高設定（弱・強）は経験尤度^w、濃厚（2・4・5以上・6）は「以上」の規則。
+ */
+export function bigEndVector(id, opts = eventOptions()) {
+  const e = BIG_MAP.get(id);
+  if (!e) return null;
+  return e.empirical ? empiricalVector('big', e.empirical, opts) : hintVector(e.hint, opts);
+}
+
+/** AT終了画面 → 尤度ベクトル。不明な id は null */
+export function atEndVector(id, opts = eventOptions()) {
+  const e = AT_MAP.get(id);
+  if (!e) return null;
+  return e.empirical ? empiricalVector('at', e.empirical, opts) : hintVector(e.hint, opts);
+}
+
+/** ユニバプレート → 尤度ベクトル。「なし」・不明は null */
+export function plateVector(id, opts = eventOptions()) {
+  const e = PLATE_MAP.get(id);
+  return e ? hintVector(e.hint, opts) : null;
+}
+
+/** エンディングのカード（1枚）→ 尤度ベクトル。不明は null */
+export function cardVector(id, opts = eventOptions()) {
+  const e = CARD_MAP.get(id);
+  return e ? hintVector(e.hint, opts) : null;
+}
+
+/** STORY のキャラ紹介（5〜9）→ 尤度ベクトル。不明は null */
+export function charaIntroVector(n, opts = eventOptions()) {
+  const e = INTRO_MAP.get(Number(n));
+  return e ? hintVector(e.hint, opts) : null;
+}
+
+// ---- STORY の順（途中まで可）------------------------------------------------
+
+/** 話数の並び（途中まで）として正しいか：1〜5 の整数・重複なし・長さ0〜5 */
+export function isValidStoryPrefix(prefix) {
+  if (!Array.isArray(prefix) || prefix.length > 5) return false;
+  const seen = new Set();
+  for (const x of prefix) {
+    if (!Number.isInteger(x) || x < 1 || x > 5 || seen.has(x)) return false;
+    seen.add(x);
+  }
+  return true;
+}
+
+/**
+ * 接頭辞の続きとして考えられる全ての並び（完全な5話の並び）。最大120通り。
+ * @param {number[]} prefix
+ * @returns {number[][]} 不正な接頭辞なら []
+ */
+export function storyCompletions(prefix) {
+  if (!isValidStoryPrefix(prefix)) return [];
+  const rest = [1, 2, 3, 4, 5].filter((x) => !prefix.includes(x));
+  const out = [];
+  const walk = (cur, left) => {
+    if (left.length === 0) { out.push(cur); return; }
+    for (let i = 0; i < left.length; i++) walk([...cur, left[i]], [...left.slice(0, i), ...left.slice(i + 1)]);
+  };
+  walk([...prefix], rest);
+  return out;
+}
+
+/** 完全な並び → マスターの項目（なければ null＝示唆なし） */
+export function storyEntry(order) {
+  return STORY_MAP.get(Array.isArray(order) ? order.join('') : String(order)) || null;
+}
+
+/**
+ * STORY の順（途中まで可）→ 尤度ベクトル（第5-4章）。
+ * 続きの全ての並びの尤度ベクトルの平均。載っていない並びは全設定1。空なら全設定1。不正なら null。
+ */
+export function storyVector(prefix, opts = eventOptions()) {
+  return storyInfo(prefix, opts).vector;
+}
+
+/**
+ * 画面の「この続きの候補○通り、示唆：…」用。
+ * @returns {{valid:boolean, candidates:number, hinted:{order:string, meaning:string}[], vector:number[]|null}}
+ */
+export function storyInfo(prefix, opts = eventOptions()) {
+  if (!isValidStoryPrefix(prefix)) return { valid: false, candidates: 0, hinted: [], vector: null };
+  const comps = storyCompletions(prefix);
+  const hinted = [];
+  if (prefix.length === 0) return { valid: true, candidates: comps.length, hinted, vector: [1, 1, 1, 1, 1, 1] };
+  const sum = [0, 0, 0, 0, 0, 0];
+  for (const c of comps) {
+    const e = storyEntry(c);
+    const v = e ? hintVector(e.hint, opts) : [1, 1, 1, 1, 1, 1];
+    if (e) hinted.push({ order: e.order, meaning: e.meaning });
+    for (let i = 0; i < 6; i++) sum[i] += v[i];
+  }
+  return { valid: true, candidates: comps.length, hinted, vector: sum.map((x) => x / comps.length) };
+}
+
+// ---- 表示用 -----------------------------------------------------------------
+
+/** hint を日本語で（例：「設定1否定＋高設定示唆（弱）」） */
+export function describeHint(hint) {
+  if (!hint) return '示唆なし';
+  const parts = [];
+  if (Number.isFinite(hint.atLeast)) parts.push(hint.atLeast >= 6 ? '設定6' : `設定${hint.atLeast}以上`);
+  if (Array.isArray(hint.deny)) parts.push(`設定${hint.deny.join('・')}否定`);
+  if (Array.isArray(hint.favor)) {
+    for (const { set, level } of hint.favor) {
+      parts.push(`${HINT_SETS[set].label}示唆${level === 'plain' ? '' : `（${LEVEL_LABELS[level]}）`}`);
+    }
+  }
+  return parts.join('＋');
+}
+
+function finiteOr(v, d) { return Number.isFinite(v) ? v : d; }
+
+function deepFreeze(x) {
+  if (x && typeof x === 'object') {
+    for (const v of Object.values(x)) deepFreeze(v);
+    Object.freeze(x);
+  }
+  return x;
+}
