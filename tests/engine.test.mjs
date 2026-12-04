@@ -1,0 +1,351 @@
+// engine.js：計算本体（設計書の第4〜5章、第10章-1）
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  computeResult, buildItems, logSumExp, normalizeLog, normalizePrior, binomialLogLik, summarize,
+  countFirstHits, observedDenominator, sumNormalGLog, ITEM_DEFS,
+} from '../js/engine.js';
+import { createMachine, defaultSettings, sanitizeSettings } from '../js/storage.js';
+import {
+  PAYOUT, BONUS_DENOM, AT_DENOM, CHERRY_WEAK_DENOM, SUIKA_CZ_PCT, COMMON_DENOM, EPISODE_PROB, MODE_PROB, MITAMA_AT_PCT,
+} from '../js/spec.js';
+
+const EPS = 0.02;
+const close = (a, b, tol = 1e-9) => assert.ok(Math.abs(a - b) <= tol, `${a} ≠ ${b}`);
+const closeVec = (a, b, tol = 1e-9) => a.forEach((x, i) => close(x, b[i], tol));
+const sum = (v) => v.reduce((a, b) => a + b, 0);
+const argmax = (v) => v.indexOf(Math.max(...v));
+const UNIFORM = Array(6).fill(1 / 6);
+const settings = (patch = {}) => sanitizeSettings({ ...defaultSettings(), ...patch });
+const machine = (patch = {}) => {
+  const m = createMachine('test', 'm1', new Date(2026, 11, 5, 10, 0, 0));
+  return { ...m, ...patch, obs: { ...m.obs, ...(patch.obs || {}) } };
+};
+const item = (r, id) => r.items.find((it) => it.id === id);
+const assertProb = (p) => {
+  assert.equal(p.length, 6);
+  assert.ok(p.every((x) => Number.isFinite(x) && x >= 0 && x <= 1), `有限で0〜1：${p}`);
+  close(sum(p), 1, 1e-12);
+};
+const assertAllFinite = (r) => {
+  for (const col of ['number', 'hint']) {
+    const c = r.columns[col];
+    assertProb(c.posterior);
+    assertProb(c.posteriorUniform);
+    for (const v of [...Object.values(c.summary), ...Object.values(c.summaryUniform), c.effect61, ...c.logLik]) {
+      assert.ok(Number.isFinite(v), `${col}: ${v}`);
+    }
+  }
+  for (const it of r.items) assert.ok(it.logLik.every(Number.isFinite) && Number.isFinite(it.effect61), it.id);
+};
+
+// ---- 数の道具 ----
+
+test('logSumExp：大きな値・-Infinity でも桁あふれしない', () => {
+  close(logSumExp([1000, 1000]), 1000 + Math.log(2));
+  close(logSumExp([-1e6, -1e6 - Math.log(3)]), -1e6 + Math.log(4 / 3));
+  assert.equal(logSumExp([-Infinity, -Infinity]), -Infinity);
+  closeVec(normalizeLog([1e308, 1e308, -Infinity, -Infinity, -Infinity, -Infinity]), [0.5, 0.5, 0, 0, 0, 0]);
+  closeVec(normalizeLog([NaN, -Infinity, -Infinity, -Infinity, -Infinity, -Infinity]), UNIFORM);
+});
+
+test('normalizePrior：不正なら均等', () => {
+  closeVec(normalizePrior([40, 22, 15, 10, 8, 5]), [0.4, 0.22, 0.15, 0.1, 0.08, 0.05]);
+  closeVec(normalizePrior([0, 0, 0, 0, 0, 0]), UNIFORM);
+  closeVec(normalizePrior([1, 2]), UNIFORM);
+  closeVec(normalizePrior(null), UNIFORM);
+});
+
+test('binomialLogLik と summarize', () => {
+  closeVec(binomialLogLik(2, 10, [0.5]), [10 * Math.log(0.5)]);
+  const s = summarize(UNIFORM);
+  close(s.atLeast3, 4 / 6); close(s.atLeast4, 3 / 6); close(s.atLeast5, 2 / 6); close(s.six, 1 / 6);
+  close(s.payout, sum(PAYOUT) / 6);
+});
+
+// ---- 第10章-1 ----
+
+test('事後確率の合計が1。N が大きくても NaN・Infinity が出ない', () => {
+  const m = machine({
+    obs: { totalG: 1_000_000, normalG: 900_000, cherry: 20_000, bonusAdjust: 4000, atAdjust: 1500 },
+    periods: [{ id: 'p1', morning: true, mode: { m: 'kuroe', conf: 'high' }, suika: 12_000, suikaCz: 3500 }],
+    hits: [
+      ...Array.from({ length: 300 }, (_, i) => ({ id: `h${i + 1}`, kind: 'big', pt: 100, at: false, periodId: 'p1', detail: { endScreen: 'big-kyubey-small' } })),
+      { id: 'h999', kind: 'atDirect', pt: null, at: true, periodId: null, detail: {} },
+    ],
+    ats: Array.from({ length: 300 }, (_, i) => ({ id: `a${i + 1}`, trigger: 'cz', hitId: null, endScreen: 'at-madoka-iroha', plate: 'bronze', stories: [[5, 4, 3, 2, 1]], cards: ['witch-sekichugyo', 'witch-furiko'], charaIntro: [9] })),
+  });
+  assertAllFinite(computeResult(m, settings()));
+  // 「設定6確定」と「設定6否定」が何百回もぶつかっても NaN にならない
+  const clash = machine({ ats: Array.from({ length: 400 }, (_, i) => ({ id: `a${i + 1}`, trigger: 'return', hitId: null, endScreen: 'at-madoka-iroha', plate: null, stories: [], cards: ['witch-furiko'], charaIntro: [] })) });
+  assertAllFinite(computeResult(clash, settings({ prior: [0, 0, 0, 0, 0, 1] })));
+});
+
+test('データなし → 事後＝事前（均等・自分の事前とも）', () => {
+  const r = computeResult(machine(), settings({ prior: [40, 22, 15, 10, 8, 5] }));
+  for (const col of ['number', 'hint']) {
+    closeVec(r.columns[col].posterior, [0.4, 0.22, 0.15, 0.1, 0.08, 0.05]);
+    closeVec(r.columns[col].posteriorUniform, UNIFORM);
+  }
+  assert.ok(r.items.every((it) => !it.used));
+  assert.deepEqual(r.warnings, []);
+});
+
+test('通常時Gが未入力なら、初当たり（ボーナス・AT・AT直撃）は計算に入らない', () => {
+  const hits = [
+    { id: 'h1', kind: 'big', pt: null, at: true, periodId: 'p1', detail: { endScreen: null } },
+    { id: 'h2', kind: 'atDirect', pt: null, at: true, periodId: 'p1', detail: {} },
+  ];
+  const ats = [{ id: 'a1', trigger: 'bonus', hitId: 'h1', endScreen: null, plate: null, stories: [], cards: [], charaIntro: [] }];
+  const r = computeResult(machine({ obs: { totalG: 2000, normalG: null }, hits, ats, periods: [{ id: 'p1', morning: false, mode: { m: 'unknown', conf: 'low' }, suika: 0, suikaCz: 0 }] }), settings());
+  for (const id of ['bonus', 'at', 'atDirect']) assert.equal(item(r, id).used, false, id);
+  closeVec(r.columns.hint.posterior, UNIFORM);
+  const r2 = computeResult(machine({ obs: { totalG: 2000, normalG: 1500 }, hits, ats }), settings());
+  for (const id of ['bonus', 'at', 'atDirect']) assert.equal(item(r2, id).used, true, id);
+});
+
+test('設定sの期待値どおりのデータを入れると、sの事後が最大（s=1〜6）', () => {
+  const N = 600_000;
+  for (let s = 0; s < 6; s++) {
+    const suika = Math.round(N / COMMON_DENOM.suika);
+    const m = machine({
+      obs: { totalG: N, normalG: N, cherry: Math.round(N / CHERRY_WEAK_DENOM[s]), bonusAdjust: Math.round(N / BONUS_DENOM[s]), atAdjust: Math.round(N / AT_DENOM[s]) },
+      periods: [{ id: 'p1', morning: false, mode: { m: 'unknown', conf: 'low' }, suika, suikaCz: Math.round(suika * SUIKA_CZ_PCT[s] / 100) }],
+    });
+    const r = computeResult(m, settings());
+    assert.equal(argmax(r.columns.number.posterior), s, `設定${s + 1}`);
+    // 項目ひとつずつでも同じ
+    for (const id of ['cherry', 'suikaCz', 'bonus', 'at']) assert.equal(argmax(item(r, id).logLik), s, `${id} 設定${s + 1}`);
+  }
+});
+
+test('重み w=0 の項目は影響しない。w が大きいほど事後が尖る', () => {
+  const m = machine({ obs: { totalG: 3000, cherry: 60 } });
+  const w0 = computeResult(m, settings({ weights: { ...defaultSettings().weights, cherry: 0 } }));
+  closeVec(w0.columns.number.posterior, UNIFORM);
+  const w1 = computeResult(m, settings({ weights: { ...defaultSettings().weights, cherry: 1 } }));
+  const w2 = computeResult(m, settings({ weights: { ...defaultSettings().weights, cherry: 2 } }));
+  const maxP = (r) => Math.max(...r.columns.number.posterior);
+  assert.ok(maxP(w2) > maxP(w1) && maxP(w1) > maxP(w0));
+  close(item(w2, 'cherry').effect61, 2 * item(w1, 'cherry').effect61);
+});
+
+test('示唆：「設定6確定」でも他の設定は0にならず ε 由来の値。「設定2否定」は設定2だけ下がる', () => {
+  const six = machine({ hits: [{ id: 'h1', kind: 'big', pt: null, at: false, periodId: 'p1', detail: { endScreen: 'big-kyubey-small' } }] });
+  const r = computeResult(six, settings());
+  const p = r.columns.hint.posterior;
+  for (let s = 0; s < 5; s++) close(p[s], EPS / (5 * EPS + 1));
+  close(p[5], 1 / (5 * EPS + 1));
+  closeVec(r.columns.number.posterior, UNIFORM, 1e-12); // 「数字のみ」には入らない
+
+  const deny2 = machine({ ats: [{ id: 'a1', trigger: 'cz', hitId: null, endScreen: null, plate: null, stories: [], cards: ['witch-sekichugyo'], charaIntro: [] }] });
+  const q = computeResult(deny2, settings()).columns.hint.posterior;
+  const others = [0, 2, 3, 4, 5].map((i) => q[i]);
+  assert.ok(others.every((x) => Math.abs(x - others[0]) < 1e-12), '設定2以外は同じ');
+  close(q[1], EPS / (5 + EPS));
+});
+
+test('「数字のみ」の列には、示唆・AT直撃・当選pt が入らない', () => {
+  const base = machine({ obs: { totalG: 3000, normalG: 2400, cherry: 55 } });
+  const withHints = machine({
+    obs: { totalG: 3000, normalG: 2400, cherry: 55 },
+    hits: [
+      { id: 'h1', kind: 'big', pt: 100, at: true, periodId: 'p1', detail: { endScreen: 'big-1st-season' } },
+      { id: 'h2', kind: 'atDirect', pt: 200, at: true, periodId: null, detail: {} },
+    ],
+    ats: [{ id: 'a1', trigger: 'return', hitId: null, endScreen: 'at-magius', plate: 'gold', stories: [[5, 4, 3]], cards: ['card-mannen-zakura'], charaIntro: [6] }],
+  });
+  // 当たりを足すとボーナス回数も変わるので、比べるときはボーナス・ATの重みを0にする
+  const st = settings({ weights: { ...defaultSettings().weights, bonus: 0, at: 0 } });
+  closeVec(computeResult(withHints, st).columns.number.posterior, computeResult(base, st).columns.number.posterior, 1e-12);
+  const r = computeResult(withHints, st);
+  for (const id of ['bigEnd', 'atEnd', 'plate', 'card', 'story', 'charaIntro', 'atDirect', 'pt']) {
+    assert.ok(item(r, id).used, id);
+    assert.deepEqual(item(r, id).columns, ['hint'], id);
+  }
+});
+
+test('STORY の接頭辞は engine でも平均として入る', () => {
+  const m = machine({ ats: [{ id: 'a1', trigger: 'cz', hitId: null, endScreen: null, plate: null, stories: [[5, 4, 3]], cards: [], charaIntro: [] }] });
+  const r = computeResult(m, settings());
+  closeVec(item(r, 'story').logLik, [EPS, 0.51, 0.51, 0.56, 1.05, 1.05].map(Math.log));
+});
+
+test('エピソード：正規化した選択率の多項。黒江チャレンジ経由・いろは・うい は集計から外れる', () => {
+  const epi = (id, chara, kuroeChallenge = false) => ({ id, kind: 'epi', pt: null, at: false, periodId: 'p1', detail: { chara, kuroeChallenge } });
+  const onlyExcluded = machine({ hits: [epi('h1', 'kuroe', true), epi('h2', 'iroha'), epi('h3', 'ui')] });
+  const r0 = computeResult(onlyExcluded, settings());
+  assert.equal(item(r0, 'episode').used, false);
+  assert.equal(item(r0, 'episode').detail.excluded, 3);
+  closeVec(r0.columns.number.posterior, UNIFORM);
+  const m = machine({ hits: [epi('h1', 'yachiyo'), epi('h2', 'kuroe'), epi('h3', 'kuroe', true)] });
+  const r = computeResult(m, settings());
+  closeVec(item(r, 'episode').logLik, EPISODE_PROB.yachiyo.map((q, s) => Math.log(q) + Math.log(EPISODE_PROB.kuroe[s])));
+  assert.equal(item(r, 'episode').count, 2);
+});
+
+test('みたま：レベル2・3 だけ。AT当選が未入力（null）なら入れない', () => {
+  const mi = (id, hatten, at) => ({ id, kind: 'mitama', pt: null, at, periodId: 'p1', detail: { hatten } });
+  const r = computeResult(machine({ hits: [mi('h1', 'lv2', true), mi('h2', 'lv3', false), mi('h3', 'chousei', true), mi('h4', 'none', false), mi('h5', 'lv2', null)] }), settings());
+  const it = item(r, 'mitama');
+  assert.deepEqual(it.detail, { n: 2, k: 1, pending: 1 });
+  closeVec(it.logLik, MITAMA_AT_PCT.lv2.map((p, s) => Math.log(p / 100) + Math.log(1 - MITAMA_AT_PCT.lv3[s] / 100)));
+});
+
+test('モード：自信度 c=0 なら影響なし。c=1 で q_s(m) そのもの。「いろは以外」は 1−q_s(いろは)', () => {
+  const m = (mode, conf) => machine({ periods: [{ id: 'p1', morning: true, mode: { m: mode, conf }, suika: 0, suikaCz: 0 }] });
+  const c0 = settings({ modeConf: { high: 0, mid: 0, low: 0 } });
+  closeVec(computeResult(m('kuroe', 'high'), c0).columns.number.posterior, UNIFORM);
+  const c1 = settings({ modeConf: { high: 1, mid: 1, low: 1 } });
+  const q = MODE_PROB.kuroe;
+  closeVec(computeResult(m('kuroe', 'high'), c1).columns.number.posterior, q.map((x) => x / sum(q)));
+  const ni = MODE_PROB.iroha.map((x) => 1 - x);
+  closeVec(computeResult(m('notIroha', 'mid'), c1).columns.number.posterior, ni.map((x) => x / sum(ni)));
+  // 既定 c（高 0.4）：L = 0.4 q + 0.6 q̄
+  const qbar = sum(q) / 6;
+  closeVec(item(computeResult(m('kuroe', 'high'), settings()), 'mode').logLik, q.map((x) => Math.log(0.4 * x + 0.6 * qbar)));
+});
+
+test('モード：さな推定の区間のスイカ・CZ は集計から外れる（設定で切り替え可）', () => {
+  const m = machine({
+    periods: [
+      { id: 'p1', morning: true, mode: { m: 'sana', conf: 'low' }, suika: 10, suikaCz: 6 },
+      { id: 'p2', morning: false, mode: { m: 'unknown', conf: 'low' }, suika: 20, suikaCz: 5 },
+    ],
+  });
+  const r = computeResult(m, settings({ modeConf: { high: 0, mid: 0, low: 0 } }));
+  assert.deepEqual(item(r, 'suikaCz').detail, { n: 20, k: 5, excludedSuika: 10, excludedCz: 6 });
+  closeVec(item(r, 'suikaCz').logLik, binomialLogLik(5, 20, SUIKA_CZ_PCT.map((x) => x / 100)));
+  const r2 = computeResult(m, settings({ excludeSanaSuika: false }));
+  assert.deepEqual(item(r2, 'suikaCz').detail, { n: 30, k: 11, excludedSuika: 0, excludedCz: 0 });
+});
+
+test('AT直撃：通常時G未入力なら入らない。朝一区間は既定で外れる。確率表が全設定同じなら影響なし。「数字のみ」は切り替えで入る', () => {
+  const periods = [
+    { id: 'p1', morning: true, mode: { m: 'unknown', conf: 'low' }, suika: 0, suikaCz: 0 },
+    { id: 'p2', morning: false, mode: { m: 'unknown', conf: 'low' }, suika: 0, suikaCz: 0 },
+  ];
+  const hits = [
+    { id: 'h1', kind: 'atDirect', pt: null, at: true, periodId: 'p1', detail: {} },
+    { id: 'h2', kind: 'atDirect', pt: null, at: true, periodId: 'p2', detail: {} },
+  ];
+  const st0 = { weights: { ...defaultSettings().weights, bonus: 0, at: 0 } };
+  assert.equal(item(computeResult(machine({ periods, hits }), settings(st0)), 'atDirect').used, false);
+  const m = machine({ obs: { normalG: 4000 }, periods, hits });
+  const r = computeResult(m, settings(st0));
+  assert.deepEqual({ k: item(r, 'atDirect').detail.k, morning: item(r, 'atDirect').detail.morningExcluded }, { k: 1, morning: 1 });
+  closeVec(item(r, 'atDirect').logLik, binomialLogLik(1, 4000, [11000, 11000, 7500, 7500, 4500, 4500].map((x) => 1 / x)));
+  closeVec(r.columns.number.posterior, UNIFORM, 1e-12);
+  assert.ok(r.columns.hint.summary.atLeast5 > 2 / 6);
+  const rm = computeResult(m, settings({ ...st0, atDirectMorning: true }));
+  assert.equal(item(rm, 'atDirect').detail.k, 2);
+  const flat = computeResult(m, settings({ ...st0, atDirectRate: [7000, 7000, 7000, 7000, 7000, 7000] }));
+  closeVec(flat.columns.hint.posterior, UNIFORM, 1e-12);
+  const num = computeResult(m, settings({ ...st0, atDirectColumn: 'number' }));
+  assert.deepEqual(item(num, 'atDirect').columns, ['number', 'hint']);
+  closeVec(num.columns.number.posterior, r.columns.hint.posterior, 1e-12);
+});
+
+test('経験尤度：w=0 なら BIG・AT終了画面は影響なし', () => {
+  const m = machine({
+    hits: [{ id: 'h1', kind: 'big', pt: null, at: false, periodId: 'p1', detail: { endScreen: 'big-default' } }],
+    ats: [{ id: 'a1', trigger: 'cz', hitId: null, endScreen: 'at-magius', plate: null, stories: [], cards: [], charaIntro: [] }],
+  });
+  closeVec(computeResult(m, settings({ empirical: { w: 0, alpha: 0.5 } })).columns.hint.posterior, UNIFORM, 1e-12);
+  const r = computeResult(m, settings());
+  assert.ok(item(r, 'bigEnd').effect61 < 0, 'BIGのデフォルトは低設定寄り');
+  assert.ok(item(r, 'atEnd').effect61 > 0, 'マギウスメンバーは設定6寄り');
+});
+
+test('当選pt：100〜299pt台は設定4〜6寄り、それ以外は弱く設定1〜3寄り。0台・900台・天井は影響なし', () => {
+  const hit = (pt) => ({ id: `h${pt}`, kind: 'big', pt, at: false, periodId: 'p1', detail: { endScreen: null } });
+  const st = settings({ weights: { ...defaultSettings().weights, bonus: 0, at: 0 } });
+  const early = computeResult(machine({ hits: [hit(100)] }), st).columns.hint;
+  closeVec(early.posterior, [0.19, 0.19, 0.19, 0.43, 0.43, 0.43].map(Math.sqrt).map((x, _, a) => x / sum(a)));
+  assert.ok(early.summary.atLeast4 > 0.5);
+  const late = computeResult(machine({ hits: [hit(600)] }), st).columns.hint;
+  assert.ok(late.summary.atLeast4 < 0.5 && late.summary.atLeast4 > 0.45, '弱く低設定寄り');
+  for (const pt of [0, 900, 950]) closeVec(computeResult(machine({ hits: [hit(pt)] }), st).columns.hint.posterior, UNIFORM, 1e-12);
+  closeVec(computeResult(machine({ hits: [hit(100)] }), st).columns.number.posterior, UNIFORM, 1e-12);
+});
+
+test('ボーナス・ATの数え方：AT直撃はボーナスに入れない。引き戻しは AT に入れない。補正を足す', () => {
+  const m = machine({
+    obs: { normalG: 3000, bonusAdjust: 2, atAdjust: 1 },
+    hits: [
+      { id: 'h1', kind: 'big', pt: null, at: true, periodId: 'p1', detail: {} },
+      { id: 'h2', kind: 'mitama', pt: null, at: false, periodId: 'p1', detail: {} },
+      { id: 'h3', kind: 'epi', pt: null, at: false, periodId: 'p1', detail: {} },
+      { id: 'h4', kind: 'atDirect', pt: null, at: true, periodId: 'p1', detail: {} },
+    ],
+    ats: ['bonus', 'direct', 'cz', 'return'].map((t, i) => ({ id: `a${i + 1}`, trigger: t, hitId: null, endScreen: null, plate: null, stories: [], cards: [], charaIntro: [] })),
+  });
+  const c = countFirstHits(m);
+  assert.equal(c.bonus, 5);
+  assert.equal(c.at, 4);
+  const r = computeResult(m, settings());
+  closeVec(item(r, 'bonus').logLik, binomialLogLik(5, 3000, BONUS_DENOM.map((x) => 1 / x)).map((x) => 0.7 * x));
+  assert.equal(item(computeResult(m, settings({ firstHitUse: 'bonus' })), 'at').used, false);
+  assert.equal(item(computeResult(m, settings({ firstHitUse: 'at' })), 'bonus').used, false);
+});
+
+test('弱チェリー：分母は総G。0回は既定で未入力扱い（設定で変更可）。分母を通常時Gにも切り替えられる', () => {
+  const m0 = machine({ obs: { totalG: 3000, normalG: 2000, cherry: 0 } });
+  assert.equal(item(computeResult(m0, settings()), 'cherry').used, false);
+  assert.equal(item(computeResult(m0, settings({ cherryZeroIsData: true })), 'cherry').used, true);
+  const m = machine({ obs: { totalG: 3000, normalG: 2000, cherry: 50 } });
+  closeVec(item(computeResult(m, settings()), 'cherry').logLik, binomialLogLik(50, 3000, CHERRY_WEAK_DENOM.map((x) => 1 / x)));
+  closeVec(item(computeResult(m, settings({ cherryDenominator: 'normal' })), 'cherry').logLik, binomialLogLik(50, 2000, CHERRY_WEAK_DENOM.map((x) => 1 / x)));
+});
+
+test('矛盾した入力は計算に入れず、注意（warnings）を出す。壊れた台でも落ちない', () => {
+  const bad = machine({ obs: { totalG: 100, cherry: 500 }, periods: [{ id: 'p1', morning: true, mode: { m: 'unknown', conf: 'low' }, suika: 2, suikaCz: 5 }] });
+  const r = computeResult(bad, settings());
+  assert.equal(item(r, 'cherry').used, false);
+  assert.equal(item(r, 'suikaCz').used, false);
+  assert.ok(r.warnings.length >= 2);
+  for (const junk of [null, undefined, {}, { obs: 'x', periods: 'y', hits: [null, 1, 'a'], ats: [{}, null] }, 42]) {
+    const out = computeResult(junk, { prior: 'bad', weights: null, epsilon: -1 });
+    assertAllFinite(out);
+  }
+});
+
+test('効き：項目の効きの合計＝列の設定6 vs 設定1の対数尤度比。グループ別の合計', () => {
+  const m = machine({
+    obs: { totalG: 3000, normalG: 2500, cherry: 62 },
+    periods: [{ id: 'p1', morning: false, mode: { m: 'yachiyo', conf: 'high' }, suika: 37, suikaCz: 12 }],
+    hits: [{ id: 'h1', kind: 'big', pt: 200, at: false, periodId: 'p1', detail: { endScreen: 'big-iroha-yachiyo-momoko' } }],
+  });
+  const r = computeResult(m, settings());
+  for (const col of ['number', 'hint']) {
+    const s = r.items.filter((it) => it.used && it.columns.includes(col)).reduce((a, it) => a + it.effect61, 0);
+    close(s, r.columns[col].effect61, 1e-9);
+  }
+  const g = Object.fromEntries(r.groups.map((x) => [x.id, x.effect61]));
+  close(g.number + g.hint + g.provisional, r.columns.hint.effect61, 1e-9);
+  assert.deepEqual(r.groups.map((x) => x.id), ['number', 'hint', 'provisional']);
+  assert.equal(r.items.length, ITEM_DEFS.length);
+});
+
+test('期待機械割：均等なら約105%。事前を変えると変わる', () => {
+  const r = computeResult(machine(), settings());
+  close(r.columns.number.summary.payout, sum(PAYOUT) / 6);
+  const low = computeResult(machine(), settings({ prior: [40, 22, 15, 10, 8, 5] }));
+  close(low.columns.number.summary.payout, [0.4, 0.22, 0.15, 0.1, 0.08, 0.05].reduce((a, p, i) => a + p * PAYOUT[i], 0));
+  close(low.columns.number.summaryUniform.payout, sum(PAYOUT) / 6);
+});
+
+test('computeResult は入力を書き換えない（純粋関数）', () => {
+  const m = machine({ obs: { totalG: 1000, normalG: 800, cherry: 20 }, hits: [{ id: 'h1', kind: 'big', pt: 100, at: false, periodId: 'p1', detail: { endScreen: 'big-default' } }] });
+  const st = settings();
+  const before = JSON.stringify([m, st]);
+  computeResult(m, st);
+  buildItems(m, st, []);
+  assert.equal(JSON.stringify([m, st]), before);
+});
+
+test('表示用の小道具', () => {
+  assert.equal(observedDenominator(50, 3000), 60);
+  assert.equal(observedDenominator(0, 3000), null);
+  assert.equal(sumNormalGLog([120, 340, -5, 'x', 99.7], 50), 120 + 340 + 99 + 50);
+});
