@@ -15,12 +15,24 @@ export const KEY_PREFIX = 'slotnavi:';
 export const STORAGE_KEY = 'slotnavi:v1';
 /** 読めなかった保存データの退避先（上書きで失わないため） */
 export const CORRUPT_KEY = 'slotnavi:v1:corrupt';
-export const FORMAT = 1;
+/**
+ * データの形の版。
+ * 1＝フェーズ1・2（区間＝AT終了〜次のAT当選。当たりに当選契機なし）
+ * 2＝フェーズ3（2026-12-05。区間＝ボーナス間（当たりを記録すると次の区間が始まる）、当たりに当選契機 via、区間に afterAt）
+ * 読み込みは 1 も読める（sanitize で 2 の形に直す）。保存・書き出しは常に 2。
+ */
+export const FORMAT = 2;
+export const READABLE_FORMATS = Object.freeze([1, 2]);
 
 // ---- 選択肢（データの値）----------------------------------------------------
 export const HIT_KINDS = Object.freeze(['big', 'mitama', 'epi', 'atDirect']);
 export const BONUS_KINDS = Object.freeze(['big', 'mitama', 'epi']);
+/** AT の契機。cz は前の版（format 1）で作った記録の読み込み用（CZ はボーナスにつながるので、新しくは作らない。2026-12-05 ユーザー指摘） */
 export const AT_TRIGGERS = Object.freeze(['bonus', 'cz', 'direct', 'return']);
+/** 当たりの当選契機：規定pt到達／CZ（マギアチャレンジ）／強チェリー／チャンス目（2026-12-05 追加） */
+export const VIA_IDS = Object.freeze(['pt', 'cz', 'strongCherry', 'chance']);
+/** 規定ptに届く前に当たった契機（pt はそのときのpt台） */
+export const EARLY_VIA = Object.freeze(['cz', 'strongCherry', 'chance']);
 export const MODE_IDS = Object.freeze(['iroha', 'notIroha', 'yachiyo', 'tsuruno', 'sana', 'felicia', 'kuroe', 'unknown']);
 export const CONF_IDS = Object.freeze(['high', 'mid', 'low']);
 export const MITAMA_HATTEN = Object.freeze(['lv2', 'lv3', 'chousei', 'none', 'other']);
@@ -55,8 +67,13 @@ export function defaultSettings() {
   };
 }
 
-export function createPeriod(id = 'p1', morning = false) {
-  return { id, morning: !!morning, mode: { m: 'unknown', conf: 'low' }, suika: 0, suikaCz: 0 };
+/**
+ * 区間を1つ作る。区間＝ボーナス間（当たりを1つ記録すると、次の区間が始まる。2026-12-05 ユーザー指示）。
+ * morning：区間1だけが意味を持つ（「朝一から打っている」）。区間2以降は periodSegments で決まる（sanitize が書き直す）。
+ * afterAt：この区間の前で AT が終わった、という印（前の版＝format 1 の区間は AT終了ごとに区切っていたので、読み込み時に付ける）
+ */
+export function createPeriod(id = 'p1', morning = false, afterAt = false) {
+  return { id, morning: !!morning, mode: { m: 'unknown', conf: 'low' }, suika: 0, suikaCz: 0, afterAt: !!afterAt };
 }
 
 /** 台を1つ作る（区間1は朝一オン） */
@@ -72,9 +89,60 @@ export function createMachine(label = '台1', id = 'm1', now = new Date()) {
   };
 }
 
-/** 当たりの記録を1件作る（detail は種類ごと） */
-export function createHit({ id, kind, pt = null, at = false, periodId = null, detail = {}, createdAt = null } = {}) {
-  return { id, kind, pt, at, periodId, createdAt, detail: sanitizeDetail(kind, detail, [], '') };
+/**
+ * 当たりの記録を1件作る（detail は種類ごと）。
+ * via＝当選契機（VIA_IDS）。pt＝via が 'pt' なら当選pt台（規定pt）、CZ・レア役なら当選したときのpt台
+ */
+export function createHit({ id, kind, pt = null, via = 'pt', at = false, periodId = null, detail = {}, createdAt = null } = {}) {
+  return { id, kind, pt, via: VIA_IDS.includes(via) ? via : null, at, periodId, createdAt, detail: sanitizeDetail(kind, detail, [], '') };
+}
+
+/** 当たりが AT当選か（AT直撃、または AT当選ありのボーナス） */
+export function isAtWin(hit) {
+  return !!hit && (hit.kind === 'atDirect' || (BONUS_KINDS.includes(hit.kind) && hit.at === true));
+}
+
+/**
+ * 区間の並びを「AT間」（AT当選から次の AT当選まで）に分け、朝一かどうかを決める（純粋関数。2026-12-05）。
+ * - 区間 i（2つ目以降）は、前の区間で AT に当たっていたら（その区間の当たりが isAtWin）、または afterAt なら、新しい AT間
+ * - 朝一＝区間1の morning（朝一から打っている）がオンで、最初の AT間（その日の最初の AT当選まで）
+ * @returns {{id:string, index:number, segment:number, morning:boolean, atWin:boolean}[]} periods と同じ順
+ */
+export function periodSegments(machine) {
+  const periods = Array.isArray(machine?.periods) ? machine.periods : [];
+  const hits = Array.isArray(machine?.hits) ? machine.hits : [];
+  const atWin = new Set(hits.filter(isAtWin).map((h) => h.periodId).filter((x) => x != null));
+  const start = periods[0]?.morning === true;
+  let seg = 0;
+  return periods.map((p, i) => {
+    if (i > 0 && (atWin.has(periods[i - 1]?.id) || p?.afterAt === true)) seg += 1;
+    return { id: p?.id, index: i, segment: seg, morning: start && seg === 0, atWin: atWin.has(p?.id) };
+  });
+}
+
+const CONF_RANK = { high: 3, mid: 2, low: 1 };
+
+/**
+ * 当たりを1件消す（純粋関数）。消した当たりで区切られていた区間と次の区間を、1つにまとめる
+ * （区間＝ボーナス間なので、当たりがなくなれば同じ区間。その区間にほかの当たりがあるとき・次の区間が afterAt のときはまとめない）。
+ * まとめ方：スイカ・CZ は足す。推定モードは、片方が不明ならもう片方、両方あれば自信度の高いほう（同じなら前の区間）。
+ * @returns {{machine: object, merged: boolean}}
+ */
+export function removeHit(machine, hitId) {
+  const m = JSON.parse(JSON.stringify(machine));
+  const hit = m.hits.find((h) => h.id === hitId);
+  m.hits = m.hits.filter((h) => h.id !== hitId);
+  if (!hit || hit.periodId == null) return { machine: m, merged: false };
+  const i = m.periods.findIndex((p) => p.id === hit.periodId);
+  const p = m.periods[i];
+  const q = m.periods[i + 1];
+  if (i < 0 || !q || q.afterAt === true || m.hits.some((h) => h.periodId === p.id)) return { machine: m, merged: false };
+  p.suika += q.suika;
+  p.suikaCz += q.suikaCz;
+  if (p.mode.m === 'unknown' || (q.mode.m !== 'unknown' && (CONF_RANK[q.mode.conf] ?? 0) > (CONF_RANK[p.mode.conf] ?? 0))) p.mode = { ...q.mode };
+  for (const h of m.hits) if (h.periodId === q.id) h.periodId = p.id;
+  m.periods.splice(i + 1, 1);
+  return { machine: m, merged: true };
 }
 
 /** AT の記録を1件作る */
@@ -214,9 +282,10 @@ export function sanitizeSettings(raw, warnings = []) {
 
 /**
  * 台を検証して直す（例外を投げない）。
+ * @param {number} [fromFormat] 元のデータの format。1 なら 2 の形に直す（区間2以降に afterAt、当たりに via）
  * @returns {object|null} 台として扱えないもの（オブジェクトでない）は null
  */
-export function sanitizeMachine(raw, index = 0, warnings = [], now = new Date()) {
+export function sanitizeMachine(raw, index = 0, warnings = [], now = new Date(), fromFormat = FORMAT) {
   if (!isObj(raw)) { warnings.push(`machines[${index}] を読めないので外しました`); return null; }
   const p = `machines[${index}]`;
   const w = (msg) => warnings.push(`${p}.${msg}`);
@@ -252,6 +321,8 @@ export function sanitizeMachine(raw, index = 0, warnings = [], now = new Date())
       },
       suika: int(rp.suika, 0, LIMIT.count, 0, `periods[${i}].suika`, w),
       suikaCz: int(rp.suikaCz, 0, LIMIT.count, 0, `periods[${i}].suikaCz`, w),
+      // format 1 の区間は「AT終了〜次のAT当選」だったので、2つ目以降は AT が終わったあとの区間
+      afterAt: fromFormat === 1 ? periods.length > 0 : rp.afterAt === true,
     };
     pIds.add(per.id);
     periods.push(per);
@@ -265,10 +336,16 @@ export function sanitizeMachine(raw, index = 0, warnings = [], now = new Date())
   for (const [i, rh] of (Array.isArray(raw.hits) ? raw.hits : []).slice(0, LIMIT.items).entries()) {
     if (!isObj(rh) || !HIT_KINDS.includes(rh.kind)) { w(`hits[${i}] を外しました（種類が不明）`); continue; }
     const pt = rh.pt === null || rh.pt === undefined ? null : toNum(rh.pt);
+    const cleanPt = PT_VALUES.includes(pt) ? pt : null;
+    // 当選契機：なければ（format 1 など）pt台があれば規定pt、なければ不明
+    let via = VIA_IDS.includes(rh.via) ? rh.via : null;
+    if (rh.via !== undefined && rh.via !== null && via === null) w(`hits[${i}].via を直しました`);
+    if (via === null && cleanPt !== null) via = 'pt';
     const hit = {
       id: uniqueId(rh.id, 'h', hIds, hits),
       kind: rh.kind,
-      pt: PT_VALUES.includes(pt) ? pt : null,
+      pt: cleanPt,
+      via,
       at: rh.at === true ? true : rh.at === false ? false : null,
       periodId: typeof rh.periodId === 'string' && pIds.has(rh.periodId) ? rh.periodId : null,
       createdAt: typeof rh.createdAt === 'string' ? rh.createdAt.slice(0, 40) : null,
@@ -299,6 +376,9 @@ export function sanitizeMachine(raw, index = 0, warnings = [], now = new Date())
     ats.push(at);
   }
   m.ats = ats;
+  // 区間2以降の朝一は、区間1の「朝一から打っている」と AT当選の位置から決まる（その日の最初の AT当選まで）
+  const segs = periodSegments(m);
+  m.periods.forEach((per, i) => { per.morning = segs[i].morning; });
   return m;
 }
 
@@ -310,9 +390,11 @@ export function sanitizeMachine(raw, index = 0, warnings = [], now = new Date())
 export function sanitize(raw, now = new Date()) {
   const warnings = [];
   if (!isObj(raw)) return { data: createInitialData(now), warnings: ['データを読めないので、初期データにしました'] };
-  if (raw.format !== undefined && raw.format !== FORMAT) {
+  if (raw.format !== undefined && !READABLE_FORMATS.includes(raw.format)) {
     warnings.push(`format ${String(raw.format)} は読めない形式です（この版は format ${FORMAT}）`);
   }
+  // format 1（フェーズ1・2の形）は 2 の形に直す。format がない（手で作ったもの）は今の形として読む
+  const fromFormat = raw.format === 1 ? 1 : FORMAT;
   if (raw.specVersion !== undefined && raw.specVersion !== SPEC_VERSION) {
     warnings.push(`数値データの版が変わりました（${String(raw.specVersion)} → ${SPEC_VERSION}）`);
   }
@@ -320,7 +402,7 @@ export function sanitize(raw, now = new Date()) {
   const machines = [];
   const used = new Set();
   for (const [i, rm] of (Array.isArray(raw.machines) ? raw.machines : []).slice(0, LIMIT.machines).entries()) {
-    const m = sanitizeMachine(rm, i, warnings, now);
+    const m = sanitizeMachine(rm, i, warnings, now, fromFormat);
     if (!m) continue;
     if (!m.id || used.has(m.id)) {
       if (m.id) warnings.push(`machines[${i}].id が重なっていたので付け直しました`);
@@ -358,7 +440,7 @@ function cleanStory(x) {
   return isValidStoryPrefix(out) ? out : [];
 }
 
-// ---- 書き出し・読み込み（バックアップ。format 1）-------------------------------
+// ---- 書き出し・読み込み（バックアップ。書き出しは format 2、読み込みは 1・2）-------------------------------
 
 /** 保存用の JSON 文字列 */
 export function serialize(data) {
@@ -392,7 +474,7 @@ export function importBackup(text, now = new Date()) {
   if (raw.app !== undefined && raw.app !== APP_ID) return { ok: false, error: `ナビレコのバックアップではありません（${String(raw.app)}）` };
   if (!Array.isArray(raw.machines)) return { ok: false, error: '台のデータがありません' };
   if (typeof raw.format === 'number' && raw.format > FORMAT) return { ok: false, error: `新しい版のバックアップです（format ${raw.format}）。アプリを更新してください` };
-  if (raw.format !== undefined && raw.format !== FORMAT) return { ok: false, error: `読めない形式です（format ${String(raw.format)}）` };
+  if (raw.format !== undefined && !READABLE_FORMATS.includes(raw.format)) return { ok: false, error: `読めない形式です（format ${String(raw.format)}）` };
   const { app, exportedAt, ...rest } = raw;
   const { data, warnings } = sanitize(rest, now);
   return { ok: true, data, warnings };
@@ -446,7 +528,7 @@ export function loadData(store = browserStore(), now = new Date()) {
   } catch {
     raw = undefined;
   }
-  const unreadable = !isObj(raw) || (raw.format !== undefined && raw.format !== FORMAT);
+  const unreadable = !isObj(raw) || (raw.format !== undefined && !READABLE_FORMATS.includes(raw.format));
   if (unreadable) {
     try { store.setItem(assertKey(CORRUPT_KEY), String(text)); } catch { /* 退避に失敗しても続ける */ }
     return { data: createInitialData(now), warnings: ['保存データを読めないので、初期データにしました（元のデータは退避しました）'], status: 'corrupt' };

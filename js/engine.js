@@ -14,7 +14,7 @@ import {
 import {
   eventOptions, bigEndVector, atEndVector, plateVector, cardVector, charaIntroVector, storyVector,
 } from './events.js';
-import { sanitizeSettings, BONUS_KINDS } from './storage.js';
+import { sanitizeSettings, BONUS_KINDS, EARLY_VIA, periodSegments } from './storage.js';
 
 export const COLUMNS = Object.freeze(['number', 'hint']);
 export const COLUMN_LABELS = Object.freeze({ number: '数字のみ', hint: '示唆込み' });
@@ -160,6 +160,43 @@ export function countFirstHits(machine) {
   };
 }
 
+const CONF_ORDER = { high: 3, mid: 2, low: 1 };
+
+/**
+ * 推定モードのうち、計算に数えるもの（2026-12-05。区間＝ボーナス間になったので）。
+ * 仕様（ユーザー説明・なな徹）：AT終了時・有利区間移行時に振り分け（第3-5章の表）。いろはのあいだは AT非当選のボーナスごとに
+ * 移行抽選があり、いろは以外に移ったら次の AT終了まで同じモード。
+ * → AT間（periodSegments）ごとに、いろは以外の推定が出るまでは区間ごとに1回（それぞれ別の抽選）。
+ *   いろは以外が出たら、その区間から AT間の終わりまでは同じ抽選の結果なので1回だけ（自信度の一番高い推定。同じなら早い区間）。
+ *   ボーナスごとの移行抽選の振り分けは公開されていないので、第3-5章の表で近似する。
+ * @returns {{used: object[], merged: number}} used＝数える区間、merged＝同じモードの続きとしてまとめた（数えなかった）区間の数
+ */
+export function modeObservations(machine) {
+  const periods = arr(machine?.periods);
+  const segs = periodSegments(machine);
+  const used = [];
+  let merged = 0;
+  let group = null; // いろは以外の推定が出たあとの区間（推定あり）
+  let seg = -1;
+  const flush = () => {
+    if (!group) return;
+    const best = group.reduce((a, b) => ((CONF_ORDER[b.mode?.conf] ?? 0) > (CONF_ORDER[a.mode?.conf] ?? 0) ? b : a));
+    used.push(best);
+    merged += group.length - 1;
+    group = null;
+  };
+  periods.forEach((p, i) => {
+    if (segs[i].segment !== seg) { flush(); seg = segs[i].segment; }
+    const m = p?.mode?.m;
+    if (!m || !(m === 'notIroha' || MODE_PROB[m])) return; // 不明・知らない値は数えない
+    if (group) group.push(p);
+    else if (m === 'iroha') used.push(p);
+    else group = [p];
+  });
+  flush();
+  return { used, merged };
+}
+
 // ---- 項目ごとの対数尤度 --------------------------------------------------------
 
 /**
@@ -299,23 +336,21 @@ export function buildItems(machine, settings, warnings = []) {
     else use('mitama', ll, n);
   }
 
-  // 6. 推定モード（区間ごとに1回。柔らかい証拠 L = c·q_s(m) + (1−c)·q̄(m)）
+  // 6. 推定モード（移行抽選1回につき1回。柔らかい証拠 L = c·q_s(m) + (1−c)·q̄(m)）
   {
     const it = items.get('mode');
     it.weight = W.mode;
     const ll = zeros6();
-    let n = 0;
-    for (const p of periods) {
-      const m = p?.mode?.m;
-      if (!m || m === 'unknown') continue;
+    const counted = modeObservations(machine);
+    for (const p of counted.used) {
+      const m = p.mode.m;
       const q = m === 'notIroha' ? MODE_PROB.iroha.map((x) => 1 - x) : MODE_PROB[m];
-      if (!q) continue;
       const c = settings.modeConf[p.mode.conf] ?? settings.modeConf.low;
       const qbar = q.reduce((a, b) => a + b, 0) / 6;
       for (let s = 0; s < 6; s++) ll[s] += Math.log(c * q[s] + (1 - c) * qbar);
-      n++;
     }
-    it.detail = { n };
+    const n = counted.used.length;
+    it.detail = { n, merged: counted.merged };
     if (n === 0) it.note = '推定モードの入った区間がない';
     else use('mode', ll, n);
   }
@@ -345,7 +380,7 @@ export function buildItems(machine, settings, warnings = []) {
   {
     const it = items.get('atDirect');
     it.weight = W.atDirect;
-    const morningIds = new Set(periods.filter((p) => p?.morning === true).map((p) => p.id));
+    const morningIds = new Set(periodSegments(machine).filter((p) => p.morning).map((p) => p.id));
     let k = 0; let morning = 0;
     for (const h of hits) {
       if (h?.kind !== 'atDirect') continue;
@@ -359,19 +394,24 @@ export function buildItems(machine, settings, warnings = []) {
   }
 
   // 14. 当選pt台（100〜299pt台で当たったかの2択。0台・900台・天井は中立）
+  // CZ・強チェリー・チャンス目で当たったとき（pt＝そのときのpt台）は、規定ptにまだ届いていない。
+  // 300〜800pt台なら「規定ptは100〜299pt台ではなかった」＝それ以外（late）と同じに数える。0〜200台・900台・天井は中立
+  // （2026-12-05 ユーザー案。それより前の pt台では当たらなかった、と分かる）
   {
     const it = items.get('pt');
     const { low, high, w } = settings.ptEarly;
     it.weight = w;
-    let early = 0; let late = 0; let neutral = 0;
+    let early = 0; let late = 0; let neutral = 0; let rareLate = 0; let rareNeutral = 0;
     for (const h of hits) {
       if (h?.pt === null || h?.pt === undefined) continue;
-      if (EARLY_PT.includes(h.pt)) early++;
+      if (EARLY_VIA.includes(h.via)) {
+        if (LATE_PT.includes(h.pt)) { late++; rareLate++; } else rareNeutral++;
+      } else if (EARLY_PT.includes(h.pt)) early++;
       else if (LATE_PT.includes(h.pt)) late++;
       else neutral++;
     }
-    it.detail = { early, late, neutral };
-    if (early + late === 0) it.note = neutral ? '0台・900台・天井だけ（中立）' : '入力なし';
+    it.detail = { early, late, neutral, rareLate, rareNeutral };
+    if (early + late === 0) it.note = neutral + rareNeutral ? '中立の pt台だけ（0台・900台・天井、レア役・CZの300pt台未満）' : '入力なし';
     else {
       const pe = [low, low, low, high, high, high];
       use('pt', pe.map((p) => early * Math.log(p) + late * Math.log(1 - p)), early + late);

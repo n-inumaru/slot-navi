@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   computeResult, buildItems, logSumExp, normalizeLog, normalizePrior, binomialLogLik, summarize,
-  countFirstHits, observedDenominator, sumNormalGLog, ITEM_DEFS,
+  countFirstHits, observedDenominator, sumNormalGLog, ITEM_DEFS, modeObservations,
 } from '../js/engine.js';
 import { createMachine, defaultSettings, sanitizeSettings } from '../js/storage.js';
 import {
@@ -349,4 +349,78 @@ test('表示用の小道具', () => {
   assert.equal(observedDenominator(50, 3000), 60);
   assert.equal(observedDenominator(0, 3000), null);
   assert.equal(sumNormalGLog([120, 340, -5, 'x', 99.7], 50), 120 + 340 + 99 + 50);
+});
+
+// ---- フェーズ3（2026-12-05）-------------------------------------------------------
+
+test('カードの複数枚：1回のエンディングで見た枚数だけ掛ける（同じカード2枚なら2乗）', () => {
+  const at = (cards) => ({ id: 'a1', trigger: 'bonus', hitId: null, endScreen: null, plate: null, stories: [], cards, charaIntro: [] });
+  const one = item(computeResult(machine({ ats: [at(['card-mannen-zakura'])] }), settings()), 'card');
+  const two = item(computeResult(machine({ ats: [at(['card-mannen-zakura', 'card-mannen-zakura', 'witch-furiko'])] }), settings()), 'card');
+  closeVec(one.logLik, [1, 1, 1, 2, 2, 2].map(Math.log));
+  closeVec(two.logLik, [1, 1, 1, 4 * EPS, 4, 4].map(Math.log));
+  assert.equal(two.count, 3);
+  // AT が2つ（別の契機）でも、全部足し合わせる
+  const both = machine({ ats: [at(['card-fukurou']), { ...at(['card-fukurou']), id: 'a2', trigger: 'return' }] });
+  closeVec(item(computeResult(both, settings()), 'card').logLik, [4, 1, 4, 1, 4, 1].map(Math.log));
+});
+
+test('推定モード：区間（ボーナス間）ごとに入れても、いろは以外に移ったあとの同じ AT間は1回にまとめる', () => {
+  const per = (id, m, conf = 'low') => ({ id, morning: id === 'p1', mode: { m, conf }, suika: 0, suikaCz: 0, afterAt: false });
+  const periods = [per('p1', 'iroha'), per('p2', 'iroha', 'mid'), per('p3', 'sana', 'low'), per('p4', 'sana', 'high'), per('p5', 'unknown'), per('p6', 'sana', 'mid')];
+  const hits = [
+    { id: 'h1', kind: 'big', pt: 200, via: 'pt', at: false, periodId: 'p1', detail: {} },
+    { id: 'h2', kind: 'big', pt: 200, via: 'pt', at: false, periodId: 'p2', detail: {} },
+    { id: 'h3', kind: 'big', pt: 200, via: 'pt', at: false, periodId: 'p3', detail: {} },
+    { id: 'h4', kind: 'epi', pt: 200, via: 'pt', at: true, periodId: 'p4', detail: {} }, // ここで AT → p5 から新しい AT間
+    { id: 'h5', kind: 'big', pt: 200, via: 'pt', at: false, periodId: 'p5', detail: {} },
+  ];
+  const m = machine({ periods, hits });
+  const obs = modeObservations(m);
+  assert.deepEqual(obs.used.map((p) => p.id), ['p1', 'p2', 'p4', 'p6'], 'いろは2回（別の抽選）・さなは自信度の高い p4 の1回・次の AT間のさな');
+  assert.equal(obs.merged, 1);
+  const st = settings();
+  const r = computeResult(m, st);
+  assert.equal(item(r, 'mode').count, 4);
+  assert.deepEqual(item(r, 'mode').detail, { n: 4, merged: 1 });
+  const L = (mode, conf) => {
+    const q = MODE_PROB[mode];
+    const c = st.modeConf[conf];
+    return q.map((x) => Math.log(c * x + (1 - c) * (sum(q) / 6)));
+  };
+  const expect = [L('iroha', 'low'), L('iroha', 'mid'), L('sana', 'high'), L('sana', 'mid')].reduce((a, v) => a.map((x, i) => x + v[i]), [0, 0, 0, 0, 0, 0]);
+  closeVec(item(r, 'mode').logLik, expect);
+  // AT当選がなければ、さなは p3〜p6 で1回だけ
+  const noAt = machine({ periods, hits: hits.map((h) => ({ ...h, at: false })) });
+  assert.deepEqual(modeObservations(noAt).used.map((p) => p.id), ['p1', 'p2', 'p4']);
+  assert.equal(modeObservations(noAt).merged, 2);
+});
+
+test('当選契機：CZ・強チェリー・チャンス目の当たりは、そのときの pt台が300〜800なら「100〜299pt台ではなかった」として数える', () => {
+  const hit = (pt, via) => ({ id: `h${pt}${via}`, kind: 'big', pt, via, at: false, periodId: 'p1', detail: { endScreen: null } });
+  const st = settings({ weights: { ...defaultSettings().weights, bonus: 0, at: 0 } });
+  const ptItem = (hits) => item(computeResult(machine({ hits }), st), 'pt');
+  // 強チェリーで400pt台 → 規定pt 600pt台で当たったのと同じ（late）
+  closeVec(ptItem([hit(400, 'strongCherry')]).logLik, ptItem([hit(600, 'pt')]).logLik, 1e-12);
+  assert.deepEqual(ptItem([hit(400, 'strongCherry'), hit(300, 'cz')]).detail, { early: 0, late: 2, neutral: 0, rareLate: 2, rareNeutral: 0 });
+  // 0〜200pt台（200pt台の規定ptはまだあり得る）・900台・天井は中立
+  for (const [pt, via] of [[0, 'cz'], [100, 'chance'], [200, 'strongCherry'], [900, 'cz'], [950, 'chance']]) {
+    const it = ptItem([hit(pt, via)]);
+    assert.equal(it.used, false, `${via} ${pt}`);
+    assert.equal(it.detail.rareNeutral, 1);
+  }
+  // 規定pt（via 'pt'）・契機不明（null）は今までどおり
+  closeVec(ptItem([hit(100, null)]).logLik, ptItem([hit(100, 'pt')]).logLik, 1e-12);
+});
+
+test('朝一の AT直撃：区間がボーナス間でも、その日の最初の AT当選までは朝一（AT当選のあとの直撃は数える）', () => {
+  const per = (id) => ({ id, morning: id === 'p1', mode: { m: 'unknown', conf: 'low' }, suika: 0, suikaCz: 0, afterAt: false });
+  const hits = [
+    { id: 'h1', kind: 'big', pt: 200, via: 'pt', at: false, periodId: 'p1', detail: {} },
+    { id: 'h2', kind: 'atDirect', pt: null, via: null, at: true, periodId: 'p2', detail: {} }, // 区間2も朝一（まだ AT当選がない）
+    { id: 'h3', kind: 'atDirect', pt: null, via: null, at: true, periodId: 'p3', detail: {} },
+  ];
+  const m = machine({ obs: { normalG: 3000 }, periods: [per('p1'), per('p2'), per('p3')], hits });
+  assert.deepEqual(item(computeResult(m, settings()), 'atDirect').detail.k, 1);
+  assert.deepEqual(item(computeResult(m, settings()), 'atDirect').detail.morningExcluded, 1);
 });

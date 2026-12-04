@@ -243,6 +243,7 @@ export function isValidStoryPrefix(prefix) {
 
 /**
  * 接頭辞の続きとして考えられる全ての並び（完全な5話の並び）。最大120通り。
+ * （フェーズ1の平均の取り方で使っていた。2026-12-05 から平均は表の18通りだけ＝storyMatches。参考に残す）
  * @param {number[]} prefix
  * @returns {number[][]} 不正な接頭辞なら []
  */
@@ -264,30 +265,64 @@ export function storyEntry(order) {
 }
 
 /**
- * STORY の順（途中まで可）→ 尤度ベクトル（第5-4章）。
- * 続きの全ての並びの尤度ベクトルの平均。載っていない並びは全設定1。空なら全設定1。不正なら null。
+ * STORY の順（途中まで可）→ 尤度ベクトル（第5-4章・第13章-7）。storyInfo の vector。
+ * 表の18通りのうち、接頭辞が合う並びだけの平均。空なら全設定1。不正なら null。
  */
 export function storyVector(prefix, opts = eventOptions()) {
   return storyInfo(prefix, opts).vector;
 }
 
+/** 表の18通りのうち、接頭辞（途中までの並び）が合うもの */
+export function storyMatches(prefix) {
+  if (!isValidStoryPrefix(prefix)) return [];
+  const key = prefix.join('');
+  return STORY_ORDERS.filter((o) => o.order.startsWith(key));
+}
+
 /**
- * 画面の「この続きの候補○通り、示唆：…」用。
- * @returns {{valid:boolean, candidates:number, hinted:{order:string, meaning:string}[], vector:number[]|null}}
+ * 5から始まって、降順（5→4→3→2→1）が崩れた最初の話数（崩れていなければ null）。
+ * p-town の説明：降順が崩れたときの話数の設定を否定する（5→1 なら設定1否定、5→4→2 なら設定2否定）
+ */
+export function storyBreak(prefix) {
+  if (!Array.isArray(prefix) || prefix[0] !== 5) return null;
+  for (let i = 1; i < prefix.length; i++) if (prefix[i] !== 5 - i) return prefix[i];
+  return null;
+}
+
+/**
+ * 画面の「この続きの候補○通り、示唆：…」用（2026-12-05 ユーザー了承：表の18通りだけで平均する。第13章-7）。
+ * - 表の中で接頭辞が合う並び（candidates 通り）の尤度ベクトルを、同じ重みで平均する
+ * - 表に合う並びがなく、5から始まって降順が崩れたとき：崩れた話数の設定を否定（rule）
+ * - それ以外の表にない並び：示唆なし（全設定1）。空：全設定1（計算に入れない）
+ * @returns {{valid:boolean, candidates:number, hinted:{order:string, meaning:string}[],
+ *   rule:{deny:number, meaning:string}|null, vector:number[]|null}}
  */
 export function storyInfo(prefix, opts = eventOptions()) {
-  if (!isValidStoryPrefix(prefix)) return { valid: false, candidates: 0, hinted: [], vector: null };
-  const comps = storyCompletions(prefix);
-  const hinted = [];
-  if (prefix.length === 0) return { valid: true, candidates: comps.length, hinted, vector: [1, 1, 1, 1, 1, 1] };
-  const sum = [0, 0, 0, 0, 0, 0];
-  for (const c of comps) {
-    const e = storyEntry(c);
-    const v = e ? hintVector(e.hint, opts) : [1, 1, 1, 1, 1, 1];
-    if (e) hinted.push({ order: e.order, meaning: e.meaning });
-    for (let i = 0; i < 6; i++) sum[i] += v[i];
+  if (!isValidStoryPrefix(prefix)) return { valid: false, candidates: 0, hinted: [], rule: null, vector: null };
+  const ones = [1, 1, 1, 1, 1, 1];
+  if (prefix.length === 0) {
+    return { valid: true, candidates: STORY_ORDERS.length, hinted: STORY_ORDERS.map(({ order, meaning }) => ({ order, meaning })), rule: null, vector: ones };
   }
-  return { valid: true, candidates: comps.length, hinted, vector: sum.map((x) => x / comps.length) };
+  const matches = storyMatches(prefix);
+  if (matches.length > 0) {
+    const sum = [0, 0, 0, 0, 0, 0];
+    for (const e of matches) {
+      const v = hintVector(e.hint, opts);
+      for (let i = 0; i < 6; i++) sum[i] += v[i];
+    }
+    return {
+      valid: true,
+      candidates: matches.length,
+      hinted: matches.map(({ order, meaning }) => ({ order, meaning })),
+      rule: null,
+      vector: sum.map((x) => x / matches.length),
+    };
+  }
+  const n = storyBreak(prefix);
+  if (n !== null) {
+    return { valid: true, candidates: 0, hinted: [], rule: { deny: n, meaning: `設定${n}否定（5から始まって降順が崩れた話数）` }, vector: hintVector({ deny: [n] }, opts) };
+  }
+  return { valid: true, candidates: 0, hinted: [], rule: null, vector: ones };
 }
 
 // ---- 表示用 -----------------------------------------------------------------

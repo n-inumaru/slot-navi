@@ -113,14 +113,42 @@ test('STORY：空なら全設定1。載っていない並びは全設定1。不�
   assert.equal(storyVector([1, 2, 3, 4, 5, 1], opts), null);
 });
 
-test('STORY：途中までの入力は、続きの全ての並びの平均（手計算と一致）', () => {
-  // 5→… の24通りのうち、載っているのは 51234・52134・54213・53124・54312・54321 の6つ。残り18は全設定1
+test('STORY：途中までの入力は、表の18通りのうち接頭辞が合う並びだけの平均（第13章-7。手計算と一致）', () => {
+  // 5→… で表に載っているのは 51234・52134・54213・53124・54312・54321 の6つ（表にない並びは平均に入れない）
   const v = storyVector([5], opts);
   const sum = [0, 0, 0, 0, 0, 0];
   for (const o of ['51234', '52134', '54213', '53124', '54312', '54321']) {
     hintVector(storyEntry(o).hint, opts).forEach((x, i) => { sum[i] += x; });
   }
-  closeVec(v, sum.map((x) => (x + 18) / 24));
+  closeVec(v, sum.map((x) => x / 6));
+  assert.equal(storyInfo([5], opts).candidates, 6);
+  // 1→… は 12345（奇数・弱）・13245（奇数）・12354・13254（奇数＋高設定）の4つ
+  closeVec(storyVector([1], opts), [(1.2 + 2 + 2 + 2) / 4, 1, (1.2 + 2 + 2 + 2) / 4, (1 + 1 + 2 + 2) / 4, (1.2 + 2 + 4 + 4) / 4, (1 + 1 + 2 + 2) / 4]);
+});
+
+test('STORY：5→1 の時点で設定1否定がそのまま効く。1→3 は設定5が3倍（第13章-7の例）', () => {
+  closeVec(storyVector([5, 1], opts), [EPS, 1, 1, 1, 1, 1]);
+  const v = storyVector([1, 3], opts); // 13245（奇数 2）と 13254（奇数2×高設定2）の平均
+  closeVec(v, [2, 1, 2, 1.5, 3, 1.5]);
+  assert.equal(storyInfo([1, 3], opts).candidates, 2);
+});
+
+test('STORY：表にない崩れ方（5スタート）は、崩れた話数の設定を否定。ほかの表にない並びは示唆なし', () => {
+  const a = storyInfo([5, 4, 1], opts); // 5→4 のあと 3 でなく 1 → 設定1否定
+  assert.equal(a.candidates, 0);
+  assert.deepEqual(a.rule.deny, 1);
+  assert.deepEqual(a.vector, [EPS, 1, 1, 1, 1, 1]);
+  assert.deepEqual(storyVector([5, 3, 2], opts), [1, 1, EPS, 1, 1, 1], '5→3（4でない）で崩れた → 設定3否定');
+  assert.deepEqual(storyVector([5, 4, 1, 3, 2], opts), [EPS, 1, 1, 1, 1, 1], '5話そろっても表になければ同じ規則');
+  const b = storyInfo([3, 2], opts);
+  assert.equal(b.candidates, 0);
+  assert.equal(b.rule, null);
+  assert.deepEqual(b.vector, [1, 1, 1, 1, 1, 1], '5から始まらない表にない並びは示唆なし');
+  // 表の並びを途中まで入れると、必ず候補がある（5スタートの降順はどこで止めても表にある）
+  for (const o of STORY_ORDERS) {
+    for (let k = 1; k <= 5; k++) assert.ok(storyInfo([...o.order].slice(0, k).map(Number), opts).candidates >= 1, o.order);
+  }
+  assert.equal(storyInfo([], opts).candidates, 18, '空のときの候補は18通り');
 });
 
 test('経験尤度：(件数+0.5)÷(サンプル+0.5×種類数)、群の対応（BIG＝低／高、AT＝低／4・5／6）', () => {

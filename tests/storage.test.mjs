@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {
   STORAGE_KEY, CORRUPT_KEY, KEY_PREFIX, FORMAT, createInitialData, createMachine, createHit, createAt, defaultSettings,
   sanitize, sanitizeSettings, exportBackup, importBackup, loadData, saveData, memoryStore, nextId, syncAtRecords,
-  duplicateMachine, atHasDetail,
+  duplicateMachine, atHasDetail, periodSegments, removeHit, createPeriod, READABLE_FORMATS,
 } from '../js/storage.js';
 import { computeResult } from '../js/engine.js';
 import { SPEC_VERSION } from '../js/spec.js';
@@ -18,8 +18,8 @@ function sampleData() {
   m.label = '123番';
   m.obs = { totalG: 2500, normalG: 1900, normalGLog: [320, 410], cherry: 47, bonusAdjust: 1, atAdjust: 0 };
   m.periods = [
-    { id: 'p1', morning: true, mode: { m: 'sana', conf: 'mid' }, suika: 8, suikaCz: 4 },
-    { id: 'p2', morning: false, mode: { m: 'yachiyo', conf: 'high' }, suika: 22, suikaCz: 6 },
+    { id: 'p1', morning: true, mode: { m: 'sana', conf: 'mid' }, suika: 8, suikaCz: 4, afterAt: false },
+    { id: 'p2', morning: false, mode: { m: 'yachiyo', conf: 'high' }, suika: 22, suikaCz: 6, afterAt: false },
   ];
   m.hits = [
     createHit({ id: 'h1', kind: 'big', pt: 200, at: true, periodId: 'p1', detail: { endScreen: 'big-kyubey-small' }, createdAt: '2026-12-05T11:00:00' }),
@@ -45,13 +45,13 @@ test('保存キーは slotnavi: から始まる', () => {
 
 test('初期データの形（設計書の第8章）', () => {
   const d = createInitialData(NOW);
-  assert.equal(d.format, 1);
+  assert.equal(d.format, 2);
   assert.equal(d.specVersion, SPEC_VERSION);
   assert.equal(d.currentId, 'm1');
   assert.equal(d.machines.length, 1);
   const m = d.machines[0];
   assert.deepEqual(m.obs, { totalG: 0, normalG: null, normalGLog: [], cherry: 0, bonusAdjust: 0, atAdjust: 0 });
-  assert.deepEqual(m.periods, [{ id: 'p1', morning: true, mode: { m: 'unknown', conf: 'low' }, suika: 0, suikaCz: 0 }]);
+  assert.deepEqual(m.periods, [{ id: 'p1', morning: true, mode: { m: 'unknown', conf: 'low' }, suika: 0, suikaCz: 0, afterAt: false }]);
   assert.equal(m.createdAt, '2026-12-05T10:30:00');
   const s = d.settings;
   assert.deepEqual(s.prior, [1, 1, 1, 1, 1, 1]);
@@ -85,7 +85,7 @@ test('保存 → 読み込みで一致', () => {
   assert.deepEqual(r.data, d);
 });
 
-test('バックアップの書き出し → 読み込みで一致（format 1）', () => {
+test('バックアップの書き出し → 読み込みで一致（format 2）', () => {
   const d = sampleData();
   const { filename, text } = exportBackup(d, NOW);
   assert.equal(filename, 'slotnavi-backup-20261205-1030.json');
@@ -107,7 +107,7 @@ test('壊れた JSON でも落ちない。元の文字列は退避して、初�
   assert.equal(r.status, 'corrupt');
   assert.deepEqual(r.data, createInitialData(NOW));
   assert.equal(store.getItem(CORRUPT_KEY), '{"format":1, "machines": [ broken');
-  for (const t of ['', 'null', '[]', '"x"', '42', '{"format":2,"machines":[]}']) {
+  for (const t of ['', 'null', '[]', '"x"', '42', '{"format":3,"machines":[]}', '{"format":0,"machines":[]}']) {
     const s = memoryStore({ [STORAGE_KEY]: t });
     const out = loadData(s, NOW);
     assert.equal(out.status, 'corrupt', t);
@@ -146,7 +146,7 @@ test('sanitize：どんな値でも落ちず、使えるデータを返す', () 
     { machines: [{ obs: null, periods: [null, { suika: -5, suikaCz: 'abc' }], hits: [{ kind: 'nope' }, null, { kind: 'big', detail: 'x', pt: 123 }], ats: [{ trigger: 'x' }, { trigger: 'cz', stories: 'x', cards: [1, 'bad'], charaIntro: ['9', 10] }] }] }];
   for (const raw of junk) {
     const { data } = sanitize(raw, NOW);
-    assert.equal(data.format, 1);
+    assert.equal(data.format, 2);
     assert.ok(data.machines.length >= 1);
     assert.ok(data.machines.some((m) => m.id === data.currentId));
     for (const m of data.machines) {
@@ -217,7 +217,7 @@ test('importBackup：他のアプリのバックアップ・新しい format・�
   assert.equal(importBackup('{ broken').ok, false);
   assert.equal(importBackup('[]').ok, false);
   assert.equal(importBackup(JSON.stringify({ app: 'studynavi', format: 1, machines: [] })).ok, false);
-  const r2 = importBackup(JSON.stringify({ app: 'slotnavi', format: 2, machines: [] }));
+  const r2 = importBackup(JSON.stringify({ app: 'slotnavi', format: 3, machines: [] }));
   assert.equal(r2.ok, false);
   assert.match(r2.error, /新しい版/);
   assert.equal(importBackup(JSON.stringify({ format: 1, settings: {} })).ok, false, '台のデータがない');
@@ -269,4 +269,126 @@ test('sanitizeSettings：既定値の補完', () => {
   const w = [];
   sanitizeSettings('bad', w);
   assert.equal(w.length, 1);
+});
+
+// ---- フェーズ3（2026-12-05）：format 2・区間＝ボーナス間・当選契機 ---------------------------
+
+/** 前の版（format 1）の保存データ（架空）。区間は「AT終了〜次のAT当選」、当たりに via がない、CZ経由の AT がある */
+function format1Data() {
+  return {
+    format: 1,
+    specVersion: SPEC_VERSION,
+    settings: defaultSettings(),
+    currentId: 'm1',
+    machines: [{
+      id: 'm1', label: '架空の旧台', createdAt: '2026-12-05T10:00:00',
+      obs: { totalG: 1500, normalG: 1200, normalGLog: [], cherry: 25, bonusAdjust: 0, atAdjust: 0 },
+      periods: [
+        { id: 'p1', morning: true, mode: { m: 'sana', conf: 'high' }, suika: 5, suikaCz: 1 },
+        { id: 'p2', morning: false, mode: { m: 'yachiyo', conf: 'mid' }, suika: 7, suikaCz: 2 },
+      ],
+      hits: [
+        { id: 'h1', kind: 'big', pt: 300, at: false, periodId: 'p1', createdAt: '2026-12-05T10:30:00', detail: { endScreen: 'big-default' } },
+        { id: 'h2', kind: 'mitama', pt: null, at: null, periodId: 'p2', createdAt: '2026-12-05T11:30:00', detail: { hatten: 'lv2' } },
+      ],
+      ats: [{ id: 'a1', trigger: 'cz', hitId: null, endScreen: 'at-magius', plate: null, stories: [[5, 4]], cards: [], charaIntro: [] }],
+    }],
+  };
+}
+
+test('format 1（前の版）を読み込める：区間2以降に afterAt、当たりに via、CZ経由の AT は残す', () => {
+  const store = memoryStore({ [STORAGE_KEY]: JSON.stringify(format1Data()) });
+  const r = loadData(store, NOW);
+  assert.equal(r.status, 'loaded');
+  assert.deepEqual(r.warnings, []);
+  assert.equal(r.data.format, 2);
+  const m = r.data.machines[0];
+  assert.deepEqual(m.periods.map((p) => [p.id, p.afterAt, p.morning]), [['p1', false, true], ['p2', true, false]]);
+  assert.deepEqual(m.hits.map((h) => [h.id, h.via]), [['h1', 'pt'], ['h2', null]], 'pt台があれば規定pt、なければ不明');
+  assert.deepEqual(m.ats.map((a) => [a.trigger, a.stories]), [['cz', [[5, 4]]]]);
+  // 計算：区間1・2は別の AT間（旧い区間は AT終了ごと）なので、さな・やちよは両方数える。AT初当たりに CZ経由を数える
+  const res = computeResult(m, r.data.settings);
+  assert.equal(res.items.find((it) => it.id === 'mode').count, 2);
+  assert.equal(res.items.find((it) => it.id === 'at').detail.k, 1);
+  // 書き出し・読み込みは format 2 で、もう直すところがない
+  const again = importBackup(exportBackup(r.data, NOW).text, NOW);
+  assert.equal(again.ok, true);
+  assert.deepEqual(again.data, r.data);
+  assert.deepEqual(again.warnings, []);
+  assert.deepEqual(READABLE_FORMATS, [1, 2]);
+  // format 1 のバックアップも読める
+  assert.equal(importBackup(JSON.stringify({ app: 'slotnavi', ...format1Data() }), NOW).ok, true);
+});
+
+test('periodSegments：AT当選（AT直撃・AT当選ありのボーナス）の次の区間から新しい AT間。朝一は最初の AT間だけ', () => {
+  const m = createMachine('t', 'm1', NOW);
+  m.periods = ['p1', 'p2', 'p3', 'p4', 'p5'].map((id) => createPeriod(id, false));
+  m.periods[0].morning = true;
+  m.hits = [
+    createHit({ id: 'h1', kind: 'big', pt: 200, at: false, periodId: 'p1' }),
+    createHit({ id: 'h2', kind: 'epi', pt: 400, at: true, periodId: 'p2' }),
+    createHit({ id: 'h3', kind: 'mitama', pt: 100, at: null, periodId: 'p3' }),
+    createHit({ id: 'h4', kind: 'atDirect', pt: null, periodId: 'p4' }),
+  ];
+  assert.deepEqual(periodSegments(m).map((p) => [p.segment, p.morning, p.atWin]), [
+    [0, true, false], [0, true, true], [1, false, false], [1, false, true], [2, false, false],
+  ]);
+  // sanitize が区間2以降の morning を書き直す（区間1の「朝一から打っている」がオフなら全部オフ）
+  m.periods[3].morning = true;
+  assert.deepEqual(sanitize({ machines: [m] }, NOW).data.machines[0].periods.map((p) => p.morning), [true, true, false, false, false]);
+  m.periods[0].morning = false;
+  assert.deepEqual(sanitize({ machines: [m] }, NOW).data.machines[0].periods.map((p) => p.morning), [false, false, false, false, false]);
+  // あとから AT当選を「あり」にすると、次の区間から朝一でなくなる
+  m.periods[0].morning = true;
+  m.hits[0].at = true;
+  assert.deepEqual(periodSegments(m).map((p) => p.morning), [true, false, false, false, false]);
+  assert.deepEqual(periodSegments({}), []);
+});
+
+test('removeHit：当たりを消すと、その当たりで区切られていた区間と次の区間を1つにまとめる', () => {
+  const m = createMachine('t', 'm1', NOW);
+  m.periods = [
+    { ...createPeriod('p1', true), mode: { m: 'iroha', conf: 'low' }, suika: 3, suikaCz: 1 },
+    { ...createPeriod('p2'), mode: { m: 'sana', conf: 'high' }, suika: 4, suikaCz: 0 },
+    createPeriod('p3'),
+  ];
+  m.hits = [createHit({ id: 'h1', kind: 'big', periodId: 'p1' }), createHit({ id: 'h2', kind: 'big', periodId: 'p2' })];
+  const r = removeHit(m, 'h1');
+  assert.equal(r.merged, true);
+  assert.deepEqual(r.machine.periods.map((p) => [p.id, p.suika, p.suikaCz, p.mode.m]), [['p1', 7, 1, 'sana'], ['p3', 0, 0, 'unknown']]);
+  assert.deepEqual(r.machine.hits.map((h) => [h.id, h.periodId]), [['h2', 'p1']]);
+  assert.equal(m.hits.length, 2, '元の台は変わらない');
+  // 次の区間が afterAt（前の版の AT 区切り）ならまとめない
+  const m2 = JSON.parse(JSON.stringify(m));
+  m2.periods[1].afterAt = true;
+  assert.equal(removeHit(m2, 'h1').merged, false);
+  assert.equal(removeHit(m2, 'h1').machine.hits.length, 1);
+  // 最後の区間の当たり・ない id
+  assert.equal(removeHit(m, 'h99').merged, false);
+});
+
+test('当選契機 via：CZ・強チェリー・チャンス目を保存できる。不正な値は直す', () => {
+  const d = createInitialData(NOW);
+  d.machines[0].hits = [
+    createHit({ id: 'h1', kind: 'big', pt: 400, via: 'strongCherry', periodId: 'p1' }),
+    createHit({ id: 'h2', kind: 'epi', pt: 300, via: 'cz', periodId: 'p1' }),
+    createHit({ id: 'h3', kind: 'mitama', pt: 100, via: 'chance', periodId: 'p1' }),
+    { ...createHit({ id: 'h4', kind: 'big', pt: 200, periodId: 'p1' }), via: 'nope' },
+  ];
+  const { data, warnings } = sanitize(d, NOW);
+  assert.deepEqual(data.machines[0].hits.map((h) => h.via), ['strongCherry', 'cz', 'chance', 'pt']);
+  assert.ok(warnings.some((w) => w.includes('hits[3].via')));
+  assert.equal(createHit({ id: 'x', kind: 'big' }).via, 'pt', '既定は規定pt');
+});
+
+test('AT記録の自動作成：ボーナスで AT当選あり → 契機＝ボーナス。引き戻しは作らず残す', () => {
+  const m = createMachine('t', 'm1', NOW);
+  m.hits = [createHit({ id: 'h1', kind: 'epi', pt: 200, at: null, periodId: 'p1' })];
+  m.ats = [createAt({ id: 'a1', trigger: 'return' })];
+  assert.equal(syncAtRecords(m).created.length, 0, 'AT当選が未入力なら作らない');
+  m.hits[0].at = true;
+  const r = syncAtRecords(m);
+  assert.deepEqual(r.machine.ats.map((a) => [a.id, a.trigger, a.hitId]), [['a1', 'return', null], ['a2', 'bonus', 'h1']]);
+  const c = computeResult(r.machine, defaultSettings()).items.find((it) => it.id === 'at').detail;
+  assert.equal(c.recorded, 1, '引き戻しは AT初当たりに数えない');
 });
