@@ -141,8 +141,12 @@ export const EMPIRICAL_DEFAULT = Object.freeze({ alpha: 0.5, w: 0.5 });
 // ---- 計算の既定値（設計書の第4〜5章・第8章。設定画面で変えられる）-----------
 // 示唆の重み（弱1.2・強2）・モードの自信度 c・重み w は「仮の数字」。
 export const CALC_DEFAULTS = Object.freeze({
-  /** 項目の重み w（第5-1章。ボーナス・ATは重なりのため 0.7） */
-  weights: Object.freeze({ bonus: 0.7, at: 0.7, cherry: 1, czSuika: 1, episode: 1, mitama: 1, mode: 1, atDirect: 1 }),
+  /**
+   * 項目の重み w（第5-1章）。
+   * 2026-12-05 フェーズ4：ボーナスとATの重なりを直した（第4-1章）。「AT初当たり」をやめて「ボーナス→AT当選」（atPerBonus）にし、
+   * 独立な形になったので、ボーナスの重みを 0.7 → 1 に戻した
+   */
+  weights: Object.freeze({ bonus: 1, atPerBonus: 1, cherry: 1, czSuika: 1, episode: 1, mitama: 1, mode: 1, atDirect: 1 }),
   /** 「確定」「否定」の下限 ε（第5-3章） */
   epsilon: 0.02,
   /** 候補の示唆の仮の重み m（第5-4章。2026-12-05 ユーザー決定：弱1.2・強2） */
@@ -159,6 +163,20 @@ export const CALC_DEFAULTS = Object.freeze({
    * そうでなければ「設定4以上」の確率が high 以上＝高設定寄り、low 以下＝低設定寄り、その間＝五分
    */
   judge: Object.freeze({ infoRatio: 2, high: 0.65, low: 0.35 }),
+  /**
+   * 続行／ヤメの目安（2026-12-05 フェーズ4、ユーザー了承）：期待機械割（%）が keep 以上＝続行、stop 未満＝ヤメ、その間＝様子見。
+   * 判定ラベルが「情報不足」のあいだは「まだ判断できない」
+   */
+  advice: Object.freeze({ keep: 102, stop: 100 }),
+});
+
+/**
+ * 事前確率の例（第5-2章）。low は「低設定寄り」の**例**であって、実際の店の分布ではない。
+ * 設定画面のプリセットと、判別タブの「事前確率を変えたときの期待機械割」に使う
+ */
+export const PRIOR_EXAMPLES = Object.freeze({
+  uniform: Object.freeze([1, 1, 1, 1, 1, 1]),
+  low: Object.freeze([40, 22, 15, 10, 8, 5]),
 });
 
 // ---- 計算用の表（作り方を関数にしておく）----------------------------------

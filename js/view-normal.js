@@ -3,7 +3,7 @@
 // ボーナス→ボーナス→AT→ボーナス… の流れ）。CZ はボーナスにつながるので、CZ経由のAT のボタンはやめて、当選契機に CZ を入れた。
 
 import { PT_VALUES } from './spec.js';
-import { createPeriod, createHit, nextId, syncAtRecords, isoLocal, periodSegments, MODE_IDS, CONF_IDS, VIA_IDS } from './storage.js';
+import { createPeriod, createHit, nextId, syncAtRecords, isoLocal, periodSegments, MODE_IDS, CONF_IDS, VIA_IDS, AT_CERTAIN_KINDS } from './storage.js';
 import { esc, buzz, choiceButtons, toggleButton, hhmm, pct } from './ui.js';
 import { KIND_LABELS, MODE_LABELS, CONF_LABELS, CONF_SUBS, VIA_LABELS, ptShort, hitLabel } from './labels.js';
 import { hitSummary, openHitSheet } from './view-bonus.js';
@@ -84,7 +84,7 @@ export function render(ctx) {
     <button type="button" class="btn btn-primary btn-block btn-tall mt-12" data-action="hit-save" ${pending.kind ? '' : 'disabled'}>
       ${pending.kind ? `${esc(KIND_LABELS[pending.kind])}（${esc(hitLabel(pending))}）を記録する` : '種類を選んでください'}
     </button>
-    <p class="hint">記録すると、区間${pIndex + 1}が始まります。BIG・みたま・エピボの詳細（終了画面・AT当選など）は「ボーナス」タブで入れます。AT直撃と、AT当選ありのボーナスは、ATの記録を自動で作ります（AT中の示唆は「AT中」タブ）。</p>
+    <p class="hint">記録すると、区間${pIndex + 1}が始まります。BIG・みたま・エピボの詳細（終了画面・AT当選など）は「ボーナス」タブで入れます。AT直撃と、AT当選ありのボーナス（エピボはAT確定）は、ATの記録を自動で作ります（AT中の示唆は「AT中」タブ）。</p>
   </section>
 
   <section class="card" aria-labelledby="h-recent">
@@ -143,7 +143,7 @@ export const actions = {
       // 区間＝ボーナス間：当たりで区間を閉じて、次の区間を始める
       m.periods.push(createPeriod(nextId('p', m.periods), false));
       return syncAtRecords(m).machine;
-    }, `${KIND_LABELS[kind]}（${hitLabel({ via, pt })}）を記録しました。区間${no}へ`);
+    }, `${KIND_LABELS[kind]}（${hitLabel({ via, pt })}）を記録しました。区間${no}へ${AT_CERTAIN_KINDS.includes(kind) ? '（AT確定なのでATの記録も作りました）' : ''}`);
   },
   'hit-open'(el, ctx) { openHitSheet(el.dataset.id, ctx); },
   'hits-more'(el, ctx) { showAllHits = !showAllHits; ctx.render(); },

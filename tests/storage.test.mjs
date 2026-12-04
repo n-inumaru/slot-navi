@@ -6,7 +6,7 @@ import {
   sanitize, sanitizeSettings, exportBackup, importBackup, loadData, saveData, memoryStore, nextId, syncAtRecords,
   duplicateMachine, atHasDetail, periodSegments, removeHit, createPeriod, READABLE_FORMATS,
 } from '../js/storage.js';
-import { computeResult } from '../js/engine.js';
+import { computeResult, countFirstHits } from '../js/engine.js';
 import { SPEC_VERSION } from '../js/spec.js';
 
 const NOW = new Date(2026, 11, 5, 10, 30, 0);
@@ -55,7 +55,9 @@ test('初期データの形（設計書の第8章）', () => {
   assert.equal(m.createdAt, '2026-12-05T10:30:00');
   const s = d.settings;
   assert.deepEqual(s.prior, [1, 1, 1, 1, 1, 1]);
-  assert.deepEqual(s.weights, { bonus: 0.7, at: 0.7, cherry: 1, czSuika: 1, episode: 1, mitama: 1, mode: 1, atDirect: 1 });
+  assert.deepEqual(s.weights, { bonus: 1, atPerBonus: 1, cherry: 1, czSuika: 1, episode: 1, mitama: 1, mode: 1, atDirect: 1 });
+  assert.deepEqual(s.advice, { keep: 102, stop: 100 });
+  assert.equal(s.firstHitUse, undefined, '「どちらか一方だけ使う」はなくした（重なりを直したため）');
   assert.equal(s.epsilon, 0.02);
   assert.deepEqual(s.hintWeights, { weak: 1.2, strong: 2 });
   assert.equal(s.hintPlainLevel, 'strong');
@@ -309,7 +311,7 @@ test('format 1（前の版）を読み込める：区間2以降に afterAt、当
   // 計算：区間1・2は別の AT間（旧い区間は AT終了ごと）なので、さな・やちよは両方数える。CZ経由の AT は AT初当たりに入らない
   const res = computeResult(m, r.data.settings);
   assert.equal(res.items.find((it) => it.id === 'mode').count, 2);
-  assert.equal(res.items.find((it) => it.id === 'at').detail.k, 0);
+  assert.equal(countFirstHits(m).at, 0);
   // 書き出し・読み込みは format 2 で、もう直すところがない
   const again = importBackup(exportBackup(r.data, NOW).text, NOW);
   assert.equal(again.ok, true);
@@ -383,14 +385,56 @@ test('当選契機 via：CZ・強チェリー・チャンス目を保存でき�
 
 test('AT記録の自動作成：ボーナスで AT当選あり → 契機＝ボーナス。引き戻しは作らず残す', () => {
   const m = createMachine('t', 'm1', NOW);
-  m.hits = [createHit({ id: 'h1', kind: 'epi', pt: 200, at: null, periodId: 'p1' })];
+  m.hits = [createHit({ id: 'h1', kind: 'big', pt: 200, at: null, periodId: 'p1' })];
   m.ats = [createAt({ id: 'a1', trigger: 'return' })];
   assert.equal(syncAtRecords(m).created.length, 0, 'AT当選が未入力なら作らない');
   m.hits[0].at = true;
   const r = syncAtRecords(m);
   assert.deepEqual(r.machine.ats.map((a) => [a.id, a.trigger, a.hitId]), [['a1', 'return', null], ['a2', 'bonus', 'h1']]);
-  const c = computeResult(r.machine, defaultSettings()).items.find((it) => it.id === 'at').detail;
-  assert.equal(c.recorded, 1, '引き戻しは AT初当たりに数えない');
+  assert.equal(countFirstHits(r.machine).atRecorded, 1, '引き戻しは AT初当たりに数えない');
+});
+
+test('エピボは AT確定（2026-12-05 ユーザー確認）：記録した時点で AT当選あり。前の版の「なし」「未入力」は読み込みで直し、ATの記録も作る', () => {
+  assert.equal(createHit({ id: 'h1', kind: 'epi', at: null }).at, true);
+  assert.equal(createHit({ id: 'h1', kind: 'epi', at: false }).at, true);
+  assert.equal(createHit({ id: 'h1', kind: 'big' }).at, false, 'ほかの種類はそのまま');
+  const d = createInitialData(NOW);
+  const m = d.machines[0];
+  m.hits = [
+    { ...createHit({ id: 'h1', kind: 'epi', pt: 300, periodId: 'p1', detail: { chara: 'sana' } }), at: null },
+    { ...createHit({ id: 'h2', kind: 'epi', pt: 100, periodId: 'p1', detail: { chara: 'felicia' } }), at: false },
+    createHit({ id: 'h3', kind: 'big', pt: 200, at: null, periodId: 'p1' }),
+  ];
+  m.ats = [createAt({ id: 'a1', trigger: 'return' })];
+  const store = memoryStore({ [STORAGE_KEY]: JSON.stringify(d) });
+  const r = loadData(store, NOW);
+  assert.equal(r.status, 'repaired');
+  assert.deepEqual(r.warnings, ['machines[0].hits[0].at を「あり」にしました（エピボはAT確定）', 'machines[0].hits[1].at を「あり」にしました（エピボはAT確定）']);
+  const mm = r.data.machines[0];
+  assert.deepEqual(mm.hits.map((h) => h.at), [true, true, null], 'BIG の未入力はそのまま');
+  assert.deepEqual(mm.ats.map((a) => [a.trigger, a.hitId]), [['return', null], ['bonus', 'h1'], ['bonus', 'h2']], 'ATの記録を作る（引き戻しは残す）');
+  // 直したあとは、もう直すところがない
+  assert.deepEqual(sanitize(r.data, NOW).warnings, []);
+});
+
+test('前の版の設定（重み0.7・AT初当たり）：ボーナスの重みが前の既定 0.7 なら 1 に直す。自分で変えた値はそのまま', () => {
+  const old = { ...defaultSettings(), weights: { bonus: 0.7, at: 0.7, cherry: 1, czSuika: 1, episode: 1, mitama: 1, mode: 1, atDirect: 1 }, firstHitUse: 'bonus' };
+  delete old.advice;
+  const w = [];
+  const s = sanitizeSettings(old, w);
+  assert.deepEqual(s.weights, defaultSettings().weights);
+  assert.deepEqual(w, ['settings.weights.bonus を新しい既定（1）にしました（ボーナスとATの重なりを直したため）']);
+  assert.equal(s.firstHitUse, undefined);
+  assert.deepEqual(s.advice, { keep: 102, stop: 100 }, '目安のない古い設定は既定値で補う');
+  const custom = sanitizeSettings({ ...old, weights: { ...old.weights, bonus: 0.5 } }, []);
+  assert.equal(custom.weights.bonus, 0.5);
+  // 新しい形（atPerBonus あり）なら 0.7 もそのまま
+  assert.equal(sanitizeSettings({ weights: { bonus: 0.7, atPerBonus: 1 } }, []).weights.bonus, 0.7);
+  // 続行／ヤメの目安：範囲と、ヤメ ≤ 続行
+  const w2 = [];
+  assert.deepEqual(sanitizeSettings({ advice: { keep: 101, stop: 103 } }, w2).advice, { keep: 101, stop: 101 });
+  assert.ok(w2.some((x) => x.includes('advice.stop')));
+  assert.deepEqual(sanitizeSettings({ advice: { keep: 500, stop: 'x' } }, []).advice, { keep: 150, stop: 100 });
 });
 
 test('CZ経由の AT（0.3.0 までの記録）は読み込むときに外す。ほかの AT・当選契機の CZ は残す（2026-12-05 ユーザー指摘）', () => {

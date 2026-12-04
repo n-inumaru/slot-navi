@@ -77,12 +77,19 @@ for (const scheme of ['light', 'dark']) {
       const small = [];
       for (const b of document.querySelectorAll('#view button, .tabbar button, .topbar button')) {
         const rc = b.getBoundingClientRect();
-        const min = b.classList.contains('link-btn') || b.classList.contains('chip') ? 44 : 48;
-        if (rc.width > 0 && rc.height < min - 0.5) small.push(b.textContent.trim().slice(0, 10));
+        if (rc.width > 0 && rc.height < 48 - 0.5) small.push(b.textContent.trim().slice(0, 10));
+      }
+      for (const s of document.querySelectorAll('#view summary')) {
+        const rc = s.getBoundingClientRect();
+        if (rc.width > 0 && rc.height < 48 - 0.5) small.push(s.textContent.trim().slice(0, 10));
       }
       return { small, overflow: document.documentElement.scrollWidth - window.innerWidth };
     });
-    ok(r.small.length === 0 && r.overflow <= 0, `${t}：ボタン48px以上・横にはみ出さない`);
+    ok(r.small.length === 0 && r.overflow <= 0, `${t}：ボタン48px以上・横にはみ出さない${r.small.length ? `（小さい：${r.small.join('、')}）` : ''}`);
+    if (t === 'result') {
+      const money = await page.locator('#money-table').innerText();
+      ok(money.includes('期待差枚') && (await page.locator('#money-table .advice').count()) === 2 && (await page.locator('#prior-note').innerText()).includes('事前確率で大きく変わります'), '判別：期待収支・続行／ヤメの目安（2列）・事前確率の注意');
+    }
     if (scheme === 'light') await shoot(join(OUT, `${scheme}-${t}.png`), true);
   }
 

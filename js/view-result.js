@@ -1,9 +1,9 @@
 // 判別タブ：事後確率のグラフ（数字のみ／示唆込み）・要約・事前＝均等との比較・項目ごとの効き・判定ラベル・注意・注意書き
 // 計算は engine.js の computeResult の結果を表示するだけ。
 
-import { SOURCES, SPEC_VERSION } from './spec.js';
-import { GROUP_LABELS, COLUMN_LABELS } from './engine.js';
-import { esc, pct } from './ui.js';
+import { SOURCES, SPEC_VERSION, PRIOR_EXAMPLES } from './spec.js';
+import { GROUP_LABELS, COLUMN_LABELS, summarize, normalizePrior } from './engine.js';
+import { esc, pct, fmtInt } from './ui.js';
 import { posteriorChart, effectBar, ratioText } from './chart.js';
 import { icon } from './icons.js';
 
@@ -27,7 +27,8 @@ function itemDetail(it) {
   switch (it.id) {
     case 'cherry': return `${d.k}回 ／ ${d.n ?? 0}G`;
     case 'suikaCz': return `CZ ${d.k} ／ スイカ ${d.n}${d.excludedSuika ? `（さなの区間 ${d.excludedSuika} を除く）` : ''}`;
-    case 'bonus': case 'at': return `${d.k}回 ／ 通常時 ${d.n}G`;
+    case 'bonus': return `${d.k}回 ／ 通常時 ${d.n}G`;
+    case 'atPerBonus': return `AT当選 ${d.k} ／ ボーナス ${d.n}回${d.epi ? `（エピボ ${d.epi}回はAT確定）` : ''}${d.unknown ? `・AT当選が未入力の ${d.unknown}回は「なし」として数える` : ''}`;
     case 'atDirect': return `${d.k}回 ／ 通常時 ${d.n}G${d.morningExcluded ? `（朝一 ${d.morningExcluded}回は除く）` : ''}`;
     case 'pt': return `100〜299pt台 ${d.early}回・300〜899pt台 ${d.late}回${d.rareLate ? `（うちCZ・レア役で300pt台以上 ${d.rareLate}回）` : ''}`;
     case 'episode': return `${it.count}回${d.excluded ? `（集計外 ${d.excluded}）` : ''}`;
@@ -37,6 +38,55 @@ function itemDetail(it) {
     case 'atEnd': case 'plate': case 'charaIntro': case 'bigEnd': return `${it.count}回`;
     default: return `${it.count}件`;
   }
+}
+
+const signed = (v, unit) => `${v >= 0 ? '+' : '−'}${fmtInt(Math.round(Math.abs(v)))}${unit}`;
+const yenText = (v) => `${+Number(v).toFixed(2)}円`;
+/** データがないときの期待機械割（事前確率だけで決まる値） */
+const basePayout = (prior) => summarize(normalizePrior([...prior])).payout;
+
+/** 期待収支・続行／ヤメの目安・事前確率の影響（フェーズ4。計算は engine の money・advice・summaryLowPrior） */
+function moneyCard(ctx, r) {
+  const s = ctx.settings;
+  const num = r.columns.number;
+  const hint = r.columns.hint;
+  const uniformPrior = r.prior.every((p) => Math.abs(p - 1 / 6) < 1e-12);
+  const low = normalizePrior([...PRIOR_EXAMPLES.low]);
+  const isLowExample = r.prior.every((p, i) => Math.abs(p - low[i]) < 1e-9);
+  const cell = (c, f) => `<td>${f(c)}</td>`;
+  const row = (label, f, cls = '') => `<tr class="${cls}"><th scope="row">${label}</th>${cell(num, f)}${cell(hint, f)}</tr>`;
+  const priorRows = [
+    ...(uniformPrior || isLowExample ? [] : [['いまの事前確率', (c) => c.summary.payout]]),
+    [uniformPrior ? '均等（いまの設定）' : '均等', (c) => c.summaryUniform.payout],
+    [isLowExample ? '低設定寄りの例（いまの設定）' : '低設定寄りの例', (c) => c.summaryLowPrior.payout],
+  ];
+  const loss = num.money.cashLossPer1000Yen;
+  return `
+  <section class="card" aria-labelledby="h-money">
+    <div class="card-head"><h2 id="h-money">期待収支</h2><span class="card-sub">1,000Gあたり・交換 ${esc(yenText(s.exchangeYen))}</span></div>
+    <table class="sum-table money-table" id="money-table">
+      <thead><tr><th></th><th scope="col">数字のみ</th><th scope="col">示唆込み</th></tr></thead>
+      <tbody>
+        ${row('目安', (c) => `<span class="advice a-${c.advice.id}">${esc(c.advice.label)}</span>`, 'advice-row')}
+        ${row('期待機械割', (c) => `${c.summary.payout.toFixed(1)}%`)}
+        ${row('期待差枚', (c) => signed(c.money.diffPer1000, '枚'))}
+        ${row('期待収支', (c) => signed(c.money.yenPer1000, '円'))}
+        ${row(`時給（${fmtInt(s.gPerHour)}G）`, (c) => signed(c.money.yenPerHour, '円'), 'payout')}
+      </tbody>
+    </table>
+    <p class="hint">目安（設定で変更可）：期待機械割が${esc(String(s.advice.keep))}%以上＝続行、${esc(String(s.advice.stop))}%未満＝ヤメ、その間＝様子見。判定が「情報不足」のあいだは「まだ判断できない」。</p>
+    <div class="note warn" id="prior-note">
+      <p><b>期待機械割は、事前確率で大きく変わります。</b>事前確率は「この店がどの設定をどれくらい使うか」の見込みです。データが少ないうちは、ほぼ事前確率だけで決まります（何も入れていなければ、均等で約${basePayout(PRIOR_EXAMPLES.uniform).toFixed(1)}%、低設定寄りの例で約${basePayout(PRIOR_EXAMPLES.low).toFixed(1)}%）。続行・ヤメは、事前確率を店に合わせてから見てください（判別タブの歯車 → 事前確率）。</p>
+      <table class="sum-table prior-table mt-8">
+        <caption class="table-cap">いまのデータで、事前確率を変えたときの期待機械割</caption>
+        <thead><tr><th scope="col">事前確率</th><th scope="col">数字のみ</th><th scope="col">示唆込み</th></tr></thead>
+        <tbody>${priorRows.map(([label, f]) => `<tr><th scope="row">${esc(label)}</th><td>${f(num).toFixed(1)}%</td><td>${f(hint).toFixed(1)}%</td></tr>`).join('')}</tbody>
+      </table>
+      <p class="small mt-8">低設定寄りの例＝設定1〜6が 40・22・15・10・8・5%（例であって、実際の店の分布ではありません）。</p>
+    </div>
+    ${loss > 0 ? `<p class="hint" id="cash-loss">現金で打つと、貸出${esc(yenText(s.lendYen))}と交換${esc(yenText(s.exchangeYen))}の差で、1,000円ごとに約${fmtInt(Math.round(loss))}円の損があります（持ち玉なら損はありません）。上の期待収支には入れていません。</p>` : ''}
+    <p class="hint">期待値は、長く打ったときの平均です。1日の収支は大きくぶれます。</p>
+  </section>`;
 }
 
 export function render(ctx) {
@@ -93,6 +143,8 @@ export function render(ctx) {
     </table>
     <p class="hint">${uniformPrior ? '事前確率は均等（設定1〜6が同じ）です。設定で、店の傾向などに合わせて変えられます。' : '（　）の中は、事前確率を均等にしたときの値です。'}</p>
   </section>
+
+  ${moneyCard(ctx, r)}
 
   ${r.warnings.length ? `<section class="card card-warn" aria-labelledby="h-warn">
     <div class="card-head"><h2 id="h-warn">${icon('warn')} 入力の確認</h2></div>

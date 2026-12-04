@@ -27,15 +27,16 @@ for (const r of results) {
 console.log('\n## 第6章の見積もりとの比較（真の設定6。設定6 vs 設定1 の対数尤度比）\n');
 const a1 = analyticKl61(1);
 const a7 = analyticKl61(0.7);
-console.log(`式（第6章と同じ計算）：重み1 → 1000Gあたり ${a1.total.toFixed(3)} nat（弱チェ ${a1.cherry.toFixed(3)}・スイカ→CZ ${a1.suika.toFixed(3)}・ボーナス ${a1.bonus.toFixed(3)}・AT ${a1.at.toFixed(3)}）→ 10倍まで約 ${Math.round(a1.gTo10x)}G。重み0.7 → ${a7.total.toFixed(3)} nat → 約 ${Math.round(a7.gTo10x)}G\n`);
+console.log(`式（第6章と同じ計算）：重み1 → 1000Gあたり ${a1.total.toFixed(3)} nat（弱チェ ${a1.cherry.toFixed(3)}・スイカ→CZ ${a1.suika.toFixed(3)}・ボーナス ${a1.bonus.toFixed(3)}・ボーナス→AT当選 ${a1.atPerBonus.toFixed(3)}）→ 10倍まで約 ${Math.round(a1.gTo10x)}G。重み0.7 → ${a7.total.toFixed(3)} nat → 約 ${Math.round(a7.gTo10x)}G`);
+console.log(`（参考）AT直撃（示唆込みの列）は ${a1.atDirect.toFixed(3)} nat。前の版の「AT初当たり」を独立に足すと ${a1.atFirstOld.toFixed(3)} nat（ボーナス経由の AT を二重に数えていた分を含む）\n`);
 console.log('| モデル | ボーナス・ATの重み | N | 平均の対数尤度比 | 1000Gあたり | 10倍の差がつくまで |');
 console.log('|---|---|---|---|---|---|');
 for (const r of results) {
   console.log(`| ${r.name} | ${r.w} | ${r.N} | ${r.slope.mean.toFixed(2)} | ${r.slope.per1000.toFixed(3)} | 約${Math.round(r.slope.gTo10x).toLocaleString('ja-JP')}G |`);
 }
 
-console.log('\n## 較正の全体（独立モデル・重み1・N=3000。「設定3以上」の確率を10%刻み）\n');
-const ref = results.find((r) => r.model === 'indep' && r.w === 1 && r.N === 3000);
+console.log('\n## 較正の全体（実機の形・重み1・N=3000。「設定3以上」の確率を10%刻み）\n');
+const ref = results.find((r) => r.model === 'struct' && r.w === 1 && r.N === 3000);
 console.log('| 出した確率 | 件数 | 平均 | 当たった割合 |');
 console.log('|---|---|---|---|');
 for (const b of ref.cal.bins) console.log(`| ${pct(b.lo)}〜${pct(b.hi)} | ${b.n} | ${pct(b.predicted)} | ${pct(b.observed)} |`);

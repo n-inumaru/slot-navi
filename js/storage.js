@@ -27,6 +27,8 @@ export const READABLE_FORMATS = Object.freeze([1, 2]);
 // ---- 選択肢（データの値）----------------------------------------------------
 export const HIT_KINDS = Object.freeze(['big', 'mitama', 'epi', 'atDirect']);
 export const BONUS_KINDS = Object.freeze(['big', 'mitama', 'epi']);
+/** AT確定のボーナス（エピボ。2026-12-05 ユーザー確認）。記録した時点で AT当選あり（at＝true）にする */
+export const AT_CERTAIN_KINDS = Object.freeze(['epi']);
 /**
  * AT の契機。CZ経由の AT は存在しない（CZ で当たるのはボーナス。2026-12-05 ユーザー指摘）ので、
  * 前の版の 'cz' の記録は読み込むときに外す（sanitize）。
@@ -58,7 +60,6 @@ export function defaultSettings() {
     excludeSanaSuika: true,
     cherryDenominator: 'total',
     cherryZeroIsData: false,
-    firstHitUse: 'both',
     atDirectRate: [...AT_DIRECT_DENOM],
     atDirectMorning: false,
     atDirectColumn: 'hint',
@@ -67,6 +68,7 @@ export function defaultSettings() {
     lendYen: 20,
     gPerHour: 800,
     judge: { ...CALC_DEFAULTS.judge },
+    advice: { ...CALC_DEFAULTS.advice },
   };
 }
 
@@ -97,7 +99,10 @@ export function createMachine(label = '台1', id = 'm1', now = new Date()) {
  * via＝当選契機（VIA_IDS）。pt＝via が 'pt' なら当選pt台（規定pt）、CZ・レア役なら当選したときのpt台
  */
 export function createHit({ id, kind, pt = null, via = 'pt', at = false, periodId = null, detail = {}, createdAt = null } = {}) {
-  return { id, kind, pt, via: VIA_IDS.includes(via) ? via : null, at, periodId, createdAt, detail: sanitizeDetail(kind, detail, [], '') };
+  return {
+    id, kind, pt, via: VIA_IDS.includes(via) ? via : null, at: AT_CERTAIN_KINDS.includes(kind) ? true : at, periodId, createdAt,
+    detail: sanitizeDetail(kind, detail, [], ''),
+  };
 }
 
 /** 当たりが AT当選か（AT直撃、または AT当選ありのボーナス） */
@@ -241,6 +246,13 @@ export function sanitizeSettings(raw, warnings = []) {
 
   const wsrc = isObj(s.weights) ? { ...s.weights } : {};
   if (wsrc.mitama === undefined && wsrc.midama !== undefined) wsrc.mitama = wsrc.midama; // 設計書の綴り
+  // 2026-12-05 フェーズ4：「AT初当たり」（weights.at）を「ボーナス→AT当選」（weights.atPerBonus）に変えて、重なりの重み0.7をやめた。
+  // 前の版の設定（atPerBonus がない）で、ボーナスの重みが前の既定 0.7 のままなら、新しい既定 1 にする（自分で変えた値はそのまま）。
+  // 前の版の weights.at と firstHitUse（どちらか一方だけ使う）は、使わなくなったので読まない
+  if (isObj(s.weights) && wsrc.atPerBonus === undefined && wsrc.bonus === 0.7) {
+    wsrc.bonus = d.weights.bonus;
+    w('weights.bonus を新しい既定（1）にしました（ボーナスとATの重なりを直したため）');
+  }
   out.weights = {};
   for (const k of Object.keys(d.weights)) out.weights[k] = num(wsrc[k], 0, 5, d.weights[k], `weights.${k}`, w);
 
@@ -259,7 +271,6 @@ export function sanitizeSettings(raw, warnings = []) {
   out.excludeSanaSuika = bool(s.excludeSanaSuika, d.excludeSanaSuika, 'excludeSanaSuika', w);
   out.cherryDenominator = oneOf(s.cherryDenominator, ['total', 'normal'], d.cherryDenominator, 'cherryDenominator', w);
   out.cherryZeroIsData = bool(s.cherryZeroIsData, d.cherryZeroIsData, 'cherryZeroIsData', w);
-  out.firstHitUse = oneOf(s.firstHitUse, ['both', 'bonus', 'at'], d.firstHitUse, 'firstHitUse', w);
 
   const rate = Array.isArray(s.atDirectRate) && s.atDirectRate.length === 6 ? s.atDirectRate.map(toNum) : null;
   if (rate && rate.every((x) => Number.isFinite(x) && x >= 2 && x <= 1e7)) out.atDirectRate = rate;
@@ -280,6 +291,11 @@ export function sanitizeSettings(raw, warnings = []) {
     high: num(s.judge?.high, 0.5, 0.99, d.judge.high, 'judge.high', w),
     low: num(s.judge?.low, 0.01, 0.5, d.judge.low, 'judge.low', w),
   };
+  // 続行／ヤメの目安（フェーズ4で追加。期待機械割の%）。ヤメのラインは続行のライン以下
+  const keep = num(s.advice?.keep, 80, 150, d.advice.keep, 'advice.keep', w);
+  let stop = num(s.advice?.stop, 80, 150, d.advice.stop, 'advice.stop', w);
+  if (stop > keep) { stop = keep; w('advice.stop を続行のライン以下にしました'); }
+  out.advice = { keep, stop };
   return out;
 }
 
@@ -336,6 +352,7 @@ export function sanitizeMachine(raw, index = 0, warnings = [], now = new Date(),
   // 当たり
   const hits = [];
   const hIds = new Set();
+  let atFixed = false;
   for (const [i, rh] of (Array.isArray(raw.hits) ? raw.hits : []).slice(0, LIMIT.items).entries()) {
     if (!isObj(rh) || !HIT_KINDS.includes(rh.kind)) { w(`hits[${i}] を外しました（種類が不明）`); continue; }
     const pt = rh.pt === null || rh.pt === undefined ? null : toNum(rh.pt);
@@ -355,6 +372,12 @@ export function sanitizeMachine(raw, index = 0, warnings = [], now = new Date(),
       detail: sanitizeDetail(rh.kind, rh.detail, warnings, `${p}.hits[${i}].detail`),
     };
     if (pt !== null && hit.pt === null) w(`hits[${i}].pt を空にしました`);
+    // エピボは AT確定（2026-12-05 ユーザー確認）。前の版で「なし」「未入力」にしていたものは「あり」に直す
+    if (AT_CERTAIN_KINDS.includes(hit.kind) && hit.at !== true) {
+      hit.at = true;
+      atFixed = true;
+      w(`hits[${i}].at を「あり」にしました（エピボはAT確定）`);
+    }
     hIds.add(hit.id);
     hits.push(hit);
   }
@@ -380,6 +403,8 @@ export function sanitizeMachine(raw, index = 0, warnings = [], now = new Date(),
     ats.push(at);
   }
   m.ats = ats;
+  // エピボを AT当選ありに直したら、その AT の記録（契機：ボーナス）を作る（ほかの記録は消さない）
+  if (atFixed) m.ats.push(...syncAtRecords(m).created);
   // 区間2以降の朝一は、区間1の「朝一から打っている」と AT当選の位置から決まる（その日の最初の AT当選まで）
   const segs = periodSegments(m);
   m.periods.forEach((per, i) => { per.morning = segs[i].morning; });

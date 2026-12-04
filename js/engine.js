@@ -3,18 +3,21 @@
 // 事後(s) ∝ 事前(s) × Π 尤度ᵢ(s)^wᵢ   （s = 1〜6）
 // 対数で足して、最後に log-sum-exp で戻す（桁あふれ・NaN を出さない）。
 // 判定は2列：
-//   number（数字のみ）＝ 弱チェリー・スイカ→CZ・ボーナス／AT初当たり・エピボのキャラ・みたま発展→AT・推定モード
+//   number（数字のみ）＝ 弱チェリー・スイカ→CZ・ボーナス初当たり・ボーナス→AT当選・エピボのキャラ・みたま発展→AT・推定モード
 //   hint（示唆込み）  ＝ 上に、BIG／AT終了画面・ユニバプレート・カード・STORY の順・キャラ紹介・AT直撃・当選pt台 を足す
 // AT直撃は設定 atDirectColumn＝'number' のときだけ「数字のみ」にも入る。当選pt・示唆は「数字のみ」に入れない。
+// 2026-12-05 フェーズ4：ボーナスとATの重なりを直した（第4-1章）。AT初当たり＝ボーナス経由＋AT直撃 なので、
+//   「ボーナス初当たり」（通常時Gのうち）・「ボーナス→AT当選」（ボーナスのうち。エピボはAT確定）・「AT直撃」（通常時Gのうち）
+//   の独立な3つに分けた。期待収支・続行／ヤメの目安も、ここで計算する。
 
 import {
-  SPEC_VERSION, PAYOUT, BONUS_DENOM, AT_DENOM, CHERRY_WEAK_DENOM, SUIKA_CZ_PCT,
+  SPEC_VERSION, PAYOUT, BONUS_DENOM, AT_DENOM, CHERRY_WEAK_DENOM, SUIKA_CZ_PCT, AT_DIRECT_DENOM, PRIOR_EXAMPLES,
   EPISODE_CHARAS, EPISODE_PROB, MITAMA_AT_PCT, MODE_PROB, MODE_BONUS_PROB, CALC_DEFAULTS,
 } from './spec.js';
 import {
   eventOptions, bigEndVector, atEndVector, plateVector, cardVector, charaIntroVector, storyVector,
 } from './events.js';
-import { sanitizeSettings, BONUS_KINDS, EARLY_VIA, periodSegments } from './storage.js';
+import { sanitizeSettings, BONUS_KINDS, AT_CERTAIN_KINDS, EARLY_VIA, periodSegments } from './storage.js';
 
 export const COLUMNS = Object.freeze(['number', 'hint']);
 export const COLUMN_LABELS = Object.freeze({ number: '数字のみ', hint: '示唆込み' });
@@ -25,7 +28,7 @@ export const ITEM_DEFS = Object.freeze([
   { id: 'cherry', label: '弱チェリー', group: 'number' },
   { id: 'suikaCz', label: 'スイカ→CZ', group: 'number' },
   { id: 'bonus', label: 'ボーナス初当たり', group: 'number' },
-  { id: 'at', label: 'AT初当たり', group: 'number' },
+  { id: 'atPerBonus', label: 'ボーナス→AT当選', group: 'number' },
   { id: 'episode', label: 'エピボのキャラ', group: 'number' },
   { id: 'mitama', label: 'みたま発展→AT当選', group: 'number' },
   { id: 'mode', label: '推定モード', group: 'number' },
@@ -145,19 +148,93 @@ export function sumNormalGLog(log = [], currentG = 0) {
   return s + (Number.isFinite(currentG) && currentG > 0 ? Math.floor(currentG) : 0);
 }
 
-/** 台の当たりの回数（ボーナス＝BIG・みたま・エピボ＋補正。AT＝ボーナス経由・直撃＋補正。引き戻しは数えない） */
+/**
+ * 台の当たりの回数。
+ * - ボーナス＝BIG・みたま・エピボ＋補正（AT直撃は入れない）
+ * - AT（AT初当たり。表示用）＝ボーナス経由・直撃＋補正（引き戻しは数えない）
+ * - bonusAt（ボーナスのうち AT当選。計算用）＝AT当選ありのボーナス（エピボは AT確定）＋ATの補正。
+ *   AT当選が未入力（null）のボーナスは「なし」として数える（2026-12-05 ユーザー了承。前の AT回数と同じ扱い）。
+ *   ATの補正は、ボーナス経由の AT として数える（台データの回数だけのときは直撃と区別できないが、直撃は少ない）
+ */
 export function countFirstHits(machine) {
   const hits = arr(machine?.hits);
   const ats = arr(machine?.ats);
   const obs = machine?.obs || {};
-  const bonusRecorded = hits.filter((h) => BONUS_KINDS.includes(h?.kind)).length;
+  const bonusHits = hits.filter((h) => BONUS_KINDS.includes(h?.kind));
+  const certain = (h) => AT_CERTAIN_KINDS.includes(h.kind);
+  const bonusRecorded = bonusHits.length;
   const atRecorded = ats.filter((a) => AT_FIRST_TRIGGERS.includes(a?.trigger)).length;
+  const bonusAtRecorded = bonusHits.filter((h) => h.at === true || certain(h)).length;
+  const bonusAtUnknown = bonusHits.filter((h) => h.at !== true && h.at !== false && !certain(h)).length;
+  const epi = bonusHits.filter(certain).length;
   const bonusAdjust = nonNegInt(obs.bonusAdjust);
   const atAdjust = nonNegInt(obs.atAdjust);
   return {
     bonus: bonusRecorded + bonusAdjust, bonusRecorded, bonusAdjust,
     at: atRecorded + atAdjust, atRecorded, atAdjust,
+    bonusAt: bonusAtRecorded + atAdjust, bonusAtRecorded, bonusAtUnknown, epi,
   };
+}
+
+/**
+ * ボーナス1回あたりの AT当選率 r_s（設定1〜6。2026-12-05 フェーズ4、第4-1章）。
+ * AT初当たり 1/A ＝ ボーナス経由（1/B × r）＋ AT直撃（1/D）なので、r ＝ B × (1/A − 1/D)。
+ * D は AT直撃の実践値（設定の atDirectRate）。直撃の分を引かないと r を多めに見積もり、低設定寄りに出る（ユーザー了承）。
+ * エピボ（AT確定）も含めた、ボーナス全体の平均。0.001〜0.999 に収める
+ * @param {number[]} [atDirectRate] AT直撃 1/x（設定1〜6）
+ * @returns {number[]}
+ */
+export function atPerBonusRate(atDirectRate = AT_DIRECT_DENOM) {
+  return BONUS_DENOM.map((b, i) => {
+    const d = Number.isFinite(atDirectRate?.[i]) && atDirectRate[i] > 0 ? atDirectRate[i] : AT_DIRECT_DENOM[i];
+    return Math.min(0.999, Math.max(0.001, b * (1 / AT_DENOM[i] - 1 / d)));
+  });
+}
+
+// ---- 期待収支・続行／ヤメの目安（フェーズ4。2026-12-05 ユーザー了承）----------------
+
+/**
+ * 期待収支（1G＝3枚がけ）。期待機械割（%）から 1,000Gあたりの期待差枚・円と、時給を出す。
+ * 貸出単価が交換単価より高いとき、現金で借りた分は1枚あたり（貸出−交換）円の損（持ち玉なら損はない）。期待収支には入れない
+ * @param {number} payout 期待機械割（%）
+ * @param {{exchangeYen:number, lendYen:number, gPerHour:number}} settings
+ * @returns {{diffPer1000:number, yenPer1000:number, yenPerHour:number, cashLossPer1000Yen:number}}
+ */
+export function expectedMoney(payout, settings) {
+  const ex = Number.isFinite(settings?.exchangeYen) ? settings.exchangeYen : 20;
+  const lend = Number.isFinite(settings?.lendYen) ? settings.lendYen : 20;
+  const gph = Number.isFinite(settings?.gPerHour) ? settings.gPerHour : 800;
+  const p = Number.isFinite(payout) ? payout : 100;
+  const diffPer1000 = 3 * (p / 100 - 1) * 1000;
+  const yenPer1000 = diffPer1000 * ex;
+  return {
+    diffPer1000,
+    yenPer1000,
+    yenPerHour: (yenPer1000 * gph) / 1000,
+    cashLossPer1000Yen: lend > ex ? (1000 / lend) * (lend - ex) : 0,
+  };
+}
+
+export const ADVICE_LABELS = Object.freeze({ keep: '続行', watch: '様子見', stop: 'ヤメ', unknown: 'まだ判断できない' });
+
+/**
+ * 続行／ヤメの目安。判定ラベルが「情報不足」なら unknown（データが少なく、事前確率でほぼ決まっている）。
+ * そうでなければ、期待機械割が keep 以上＝続行、stop 未満＝ヤメ、その間＝様子見。
+ * @param {number} payout 期待機械割（%）
+ * @param {{id:string}} judge 判定ラベル
+ * @param {{keep:number, stop:number}} [advice]
+ * @returns {{id:'keep'|'watch'|'stop'|'unknown', label:string}}
+ */
+export function adviceLabel(payout, judge, advice = CALC_DEFAULTS.advice) {
+  const keep = Number.isFinite(advice?.keep) ? advice.keep : CALC_DEFAULTS.advice.keep;
+  const stop = Number.isFinite(advice?.stop) ? advice.stop : CALC_DEFAULTS.advice.stop;
+  const tol = 1e-9;
+  let id;
+  if (judge?.id === 'insufficient' || !Number.isFinite(payout)) id = 'unknown';
+  else if (payout >= keep - tol) id = 'keep';
+  else if (payout < stop - tol) id = 'stop';
+  else id = 'watch';
+  return { id, label: ADVICE_LABELS[id] };
 }
 
 const CONF_ORDER = { high: 3, mid: 2, low: 1 };
@@ -319,21 +396,29 @@ export function buildItems(machine, settings, warnings = []) {
     }
   }
 
-  // 3. ボーナス・AT初当たり（通常時Gが入っているときだけ）
+  // 3. ボーナス初当たり（通常時Gのうち。通常時Gが入っているときだけ）と、ボーナス→AT当選（ボーナスのうち）
+  // 2026-12-05 フェーズ4：前は「ボーナス初当たり」と「AT初当たり」を重み0.7ずつで掛けていた（ボーナス経由の AT を二重に数える）。
+  // AT初当たり＝ボーナス経由＋AT直撃 なので、ボーナス経由の分を「ボーナスのうち AT当選の割合」に分けて、独立な形にした。
+  // 直撃は 13. の AT直撃（示唆込み）。ボーナス→AT当選は通常時Gがなくても使える（ボーナスの回数あたりなので）
   {
     const c = countFirstHits(machine);
-    for (const [id, k, denom, w, skip] of [
-      ['bonus', c.bonus, BONUS_DENOM, W.bonus, settings.firstHitUse === 'at'],
-      ['at', c.at, AT_DENOM, W.at, settings.firstHitUse === 'bonus'],
-    ]) {
-      const it = items.get(id);
-      it.weight = w;
-      it.detail = { k, n: normalG, recorded: id === 'bonus' ? c.bonusRecorded : c.atRecorded, adjust: id === 'bonus' ? c.bonusAdjust : c.atAdjust };
-      if (skip) it.note = '設定で外している（どちらか一方だけ使う）';
-      else if (!(normalG > 0)) it.note = '通常時Gが未入力（入れたときだけ計算する）';
-      else if (k > normalG) { it.note = '回数がG数を超えている'; warnings.push(`${it.label}の回数が通常時Gを超えています`); }
-      else use(id, binomialLogLik(k, normalG, denom.map((x) => 1 / x)), k);
-    }
+    const it = items.get('bonus');
+    it.weight = W.bonus;
+    it.detail = { k: c.bonus, n: normalG, recorded: c.bonusRecorded, adjust: c.bonusAdjust };
+    if (!(normalG > 0)) it.note = '通常時Gが未入力（入れたときだけ計算する）';
+    else if (c.bonus > normalG) { it.note = '回数がG数を超えている'; warnings.push(`${it.label}の回数が通常時Gを超えています`); }
+    else use('bonus', binomialLogLik(c.bonus, normalG, BONUS_DENOM.map((x) => 1 / x)), c.bonus);
+
+    const ia = items.get('atPerBonus');
+    ia.weight = W.atPerBonus;
+    const rate = atPerBonusRate(settings.atDirectRate);
+    ia.detail = { k: c.bonusAt, n: c.bonus, unknown: c.bonusAtUnknown, epi: c.epi, adjust: c.atAdjust, rate };
+    if (c.bonusAt > c.bonus) {
+      ia.note = 'AT当選がボーナスの回数を超えている';
+      warnings.push('ボーナスのうちAT当選の回数（ATの補正を含む）が、ボーナスの回数を超えています。回数の補正を確認してください');
+    } else if (c.bonus === 0) ia.note = 'ボーナスの記録がない';
+    else use('atPerBonus', binomialLogLik(c.bonusAt, c.bonus, rate), c.bonus);
+
     if (normalG >= 1000 && c.bonus === 0 && c.at === 0) {
       warnings.push(`通常時G ${normalG}G で当たりが0回です。打つ前の当たりは「補正」に入れましたか`);
     }
@@ -480,7 +565,9 @@ export function buildItems(machine, settings, warnings = []) {
  *   prior: number[],
  *   columns: Record<'number'|'hint', {label:string, posterior:number[], posteriorUniform:number[],
  *     summary:{atLeast3:number, atLeast4:number, atLeast5:number, six:number, payout:number},
- *     summaryUniform:{atLeast3:number, atLeast4:number, atLeast5:number, six:number, payout:number},
+ *     summaryUniform:{…同じ形（事前＝均等）}, summaryLowPrior:{…同じ形（事前＝低設定寄りの例）},
+ *     judge:{id, label, atLeast4, ratio}, money:{diffPer1000, yenPer1000, yenPerHour, cashLossPer1000Yen},
+ *     advice:{id:'keep'|'watch'|'stop'|'unknown', label},
  *     logLik:number[], effect61:number}>,
  *   items: object[],
  *   groups: {id:string, label:string, effect61:number, items:string[]}[],
@@ -492,7 +579,9 @@ export function computeResult(machine, settings) {
   const st = sanitizeSettings(settings ?? {}, []);
   const items = buildItems(machine, st, warnings);
   const prior = normalizePrior(st.prior);
-  const logPrior = prior.map((p) => (p > 0 ? Math.log(p) : -Infinity));
+  const toLog = (p) => p.map((x) => (x > 0 ? Math.log(x) : -Infinity));
+  const logPrior = toLog(prior);
+  const logLowPrior = toLog(normalizePrior([...PRIOR_EXAMPLES.low]));
   const columns = {};
   for (const col of COLUMNS) {
     const total = zeros6();
@@ -502,13 +591,19 @@ export function computeResult(machine, settings) {
     }
     const posterior = normalizeLog(total.map((x, i) => x + logPrior[i]));
     const posteriorUniform = normalizeLog(total);
+    const summary = summarize(posterior);
+    const judge = judgeLabel(posterior, st.judge);
     columns[col] = {
       label: COLUMN_LABELS[col],
       posterior,
       posteriorUniform,
-      summary: summarize(posterior),
+      summary,
       summaryUniform: summarize(posteriorUniform),
-      judge: judgeLabel(posterior, st.judge),
+      // 事前確率を「低設定寄り（例）」にしたとき（期待収支の画面で、事前確率の影響を見せる）
+      summaryLowPrior: summarize(normalizeLog(total.map((x, i) => x + logLowPrior[i]))),
+      judge,
+      money: expectedMoney(summary.payout, st),
+      advice: adviceLabel(summary.payout, judge, st.advice),
       logLik: total,
       effect61: total[5] - total[0],
     };

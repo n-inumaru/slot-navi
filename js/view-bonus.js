@@ -3,7 +3,7 @@
 
 import { PT_VALUES } from './spec.js';
 import { BIG_END_SCREENS } from './events.js';
-import { BONUS_KINDS, MITAMA_HATTEN, EPI_CHARAS, VIA_IDS, syncAtRecords, atHasDetail, removeHit } from './storage.js';
+import { BONUS_KINDS, AT_CERTAIN_KINDS, MITAMA_HATTEN, EPI_CHARAS, VIA_IDS, syncAtRecords, atHasDetail, removeHit } from './storage.js';
 import { countFirstHits } from './engine.js';
 import {
   esc, hhmm, openSheet, closeSheet, updateSheet, sheetHead, choiceButtons, toggleButton, confirmDialog,
@@ -40,7 +40,7 @@ export function render(ctx) {
   return `
   <section class="card" aria-labelledby="h-bonus">
     <div class="card-head"><h2 id="h-bonus">ボーナスの記録</h2><span class="card-sub">${list.length}件</span></div>
-    <p class="rate-line">BIG ${count('big')}・みたま ${count('mitama')}・エピボ ${count('epi')}　／　ボーナス初当たり ${c.bonus}回${c.bonusAdjust ? `（補正 ${c.bonusAdjust}を含む）` : ''}</p>
+    <p class="rate-line">BIG ${count('big')}・みたま ${count('mitama')}・エピボ ${count('epi')}　／　ボーナス初当たり ${c.bonus}回${c.bonusAdjust ? `（補正 ${c.bonusAdjust}を含む）` : ''}・うちAT当選 <b id="bonus-at">${c.bonusAt}回</b>${c.bonusAtUnknown ? `（AT当選が未入力 ${c.bonusAtUnknown}回は「なし」として計算）` : ''}</p>
     ${list.length === 0 ? '<p class="muted">まだありません。「通常時」タブの「当たりを記録」で BIG・みたま・エピボ を記録すると、ここに出ます。</p>' : `<ul class="rows">${list.map((h) => `
       <li><button type="button" class="row ${missing(h) ? 'row-missing' : ''}" data-action="hit-open" data-id="${esc(h.id)}">
         <span class="row-main"><span class="kind-badge k-${h.kind}">${esc(KIND_LABELS[h.kind])}</span>
@@ -48,7 +48,7 @@ export function render(ctx) {
           <span class="row-meta">区間${periodNo.get(h.periodId) ?? '?'} ${esc(hhmm(h.createdAt))}</span></span>
         <span class="row-sub">${missing(h) ? `${icon('info')} ` : ''}${esc(hitSummary(h))}</span>
       </button></li>`).join('')}</ul>`}
-    <p class="hint">タップして、終了画面・発展先・キャラ・AT当選を入れます。AT当選を「あり」にすると、ATの記録（契機：ボーナス）を自動で作ります。</p>
+    <p class="hint">タップして、終了画面・発展先・キャラ・AT当選を入れます。AT当選を「あり」にすると、ATの記録（契機：ボーナス）を自動で作ります。エピボはAT確定なので、記録した時点で「あり」です。</p>
   </section>`;
 }
 
@@ -82,8 +82,11 @@ function sheetHtml(ctx) {
     <p class="field-label mt-12">${h.via && h.via !== 'pt' ? '当たったときのpt台' : '当選pt台（規定pt）'}</p>
     ${choiceButtons('hd-pt', [...PT_VALUES.map((v) => ({ v, label: ptShort(v) })), { v: '', label: '不明' }], h.pt ?? '', 'cols-4 compact')}
     ${detail}
-    ${isBonus ? `<p class="field-label mt-12">AT当選</p>
-      ${choiceButtons('hd-at', [{ v: 'true', label: 'あり' }, { v: 'false', label: 'なし' }, { v: 'null', label: '未入力' }], String(h.at), 'cols-3')}`
+    ${AT_CERTAIN_KINDS.includes(h.kind) ? `<p class="field-label mt-12">AT当選</p>
+      <p class="fixed-val" id="hd-at-fixed">あり（エピボはAT確定）</p>`
+    : isBonus ? `<p class="field-label mt-12">AT当選</p>
+      ${choiceButtons('hd-at', [{ v: 'true', label: 'あり' }, { v: 'false', label: 'なし' }, { v: 'null', label: '未入力' }], String(h.at), 'cols-3')}
+      <p class="hint">未入力のままだと「なし」として計算します。</p>`
     : '<p class="hint mt-12">AT直撃は、ATの記録（契機：直撃）を自動で作ります。</p>'}
     ${isBonus && h.at === true ? '<p class="hint">AT中の示唆（STORY・カード・終了画面など）は「AT中」タブで入れます。</p>' : ''}
     <div class="sheet-actions sticky">
@@ -114,7 +117,14 @@ async function confirmAtRemoval(machine) {
 }
 
 export const actions = {
-  'hd-kind'(el, ctx) { draft.kind = el.dataset.v; redraw(ctx); },
+  'hd-kind'(el, ctx) {
+    const before = draft.kind;
+    draft.kind = el.dataset.v;
+    // エピボは AT確定。エピボから別の種類に直したら、AT当選は未入力に戻す（エピボだったので「あり」になっていただけ）
+    if (AT_CERTAIN_KINDS.includes(draft.kind)) draft.at = true;
+    else if (AT_CERTAIN_KINDS.includes(before) && BONUS_KINDS.includes(draft.kind)) draft.at = null;
+    redraw(ctx);
+  },
   'hd-via'(el, ctx) { draft.via = el.dataset.v; redraw(ctx); },
   'hd-pt'(el, ctx) { draft.pt = el.dataset.v === '' ? null : Number(el.dataset.v); redraw(ctx); },
   'hd-end'(el, ctx) { draft.detail.endScreen = el.dataset.v; redraw(ctx); },
@@ -128,7 +138,8 @@ export const actions = {
     const next = JSON.parse(JSON.stringify(ctx.m));
     const i = next.hits.findIndex((x) => x.id === h.id);
     if (i < 0) { closeSheet(); return; }
-    next.hits[i] = { ...next.hits[i], kind: h.kind, via: h.via, pt: h.pt, at: BONUS_KINDS.includes(h.kind) ? h.at : null, detail: h.detail };
+    const at = AT_CERTAIN_KINDS.includes(h.kind) ? true : BONUS_KINDS.includes(h.kind) ? h.at : null;
+    next.hits[i] = { ...next.hits[i], kind: h.kind, via: h.via, pt: h.pt, at, detail: h.detail };
     if (!(await confirmAtRemoval(next))) return;
     const synced = syncAtRecords(next);
     closeSheet();

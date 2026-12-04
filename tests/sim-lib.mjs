@@ -3,13 +3,14 @@
 //
 // 擬似データ：設定 s で N ゲーム回したときの
 //   弱チェリー ~ 二項(N, 1/弱チェ_s)、スイカ ~ 二項(N, 1/79.9)、CZ ~ 二項(スイカ, CZ率_s)、
-//   ボーナス・AT 初当たり（下の2つのモデル）。
-// 第6章の見積もりと同じく、総G＝通常時G＝N とする（4項目：ボーナス・AT・弱チェリー・スイカ→CZ）。
+//   ボーナス初当たりと、ボーナスのうち AT当選（下の generateMachine）。
+// 第6章の見積もりと同じく、総G＝通常時G＝N とする（4項目：ボーナス・ボーナス→AT当選・弱チェリー・スイカ→CZ）。
 // 真の設定は均等に選ぶ（アプリの事前＝均等と同じ）。乱数は固定シード。
+// 2026-12-05 フェーズ4：ボーナスとATの重なりを直したので、データも実機の形（AT＝ボーナス経由＋AT直撃）で作る。
 
 import { computeResult } from '../js/engine.js';
 import { createMachine, defaultSettings } from '../js/storage.js';
-import { BONUS_DENOM, AT_DENOM, CHERRY_WEAK_DENOM, SUIKA_CZ_PCT, COMMON_DENOM } from '../js/spec.js';
+import { BONUS_DENOM, AT_DENOM, AT_DIRECT_DENOM, CHERRY_WEAK_DENOM, SUIKA_CZ_PCT, COMMON_DENOM } from '../js/spec.js';
 
 /** 固定シードの乱数（mulberry32）。[0, 1) */
 export function mulberry32(seed) {
@@ -43,34 +44,32 @@ export function binomial(rng, n, p) {
 }
 
 /**
- * ボーナスと AT の作り方
- * - independent：ボーナス ~ 二項(N, 1/B_s)、AT ~ 二項(N, 1/A_s) を別々に（重なりなし。w=1 が正しいモデル）
- * - overlap(f)：AT の割合 f がボーナス経由（ボーナス1回ごとに確率 f·B_s/A_s で AT）、残り 1−f は別ルート。
- *   AT の出現率は 1/A_s のまま（周辺分布は同じ）だが、ボーナスと AT の回数が相関する（二重に数える状態）
+ * ボーナスと AT の作り方（実機の形。2026-12-05 ユーザー確認：AT はボーナス経由か AT直撃。エピボは AT確定）
+ *   ボーナス ~ 二項(N, 1/B_s)、ボーナスのうち AT ~ 二項(ボーナス, r_s)、（AT直撃 ~ 二項(N, p_D)。「数字のみ」の列には入らないので作らない）
+ *   r_s ＝ B_s × (1/A_s − p_D)。AT初当たりの合計は 1/A_s になる（解析値と同じ）。
+ * directScale：本当の AT直撃が、アプリの実践値（1/D_s）の何倍あるか。1＝実践値どおり（アプリのモデルと同じ＝正しいモデル）。
+ *   0＝本当は直撃がない、2＝本当は2倍ある（実践値がずれていたときに、結果がどれだけずれるかの確認）
  */
-export function generateMachine(rng, s, N, model = { kind: 'independent' }) {
+export function generateMachine(rng, s, N, model = { kind: 'struct', directScale: 1 }) {
   const i = s - 1;
   const suika = binomial(rng, N, 1 / COMMON_DENOM.suika);
   const cz = binomial(rng, suika, SUIKA_CZ_PCT[i] / 100);
   const cherry = binomial(rng, N, 1 / CHERRY_WEAK_DENOM[i]);
   const bonus = binomial(rng, N, 1 / BONUS_DENOM[i]);
-  let at;
-  if (model.kind === 'overlap') {
-    const f = model.f;
-    at = binomial(rng, bonus, f * BONUS_DENOM[i] / AT_DENOM[i]) + binomial(rng, N, (1 - f) / AT_DENOM[i]);
-  } else {
-    at = binomial(rng, N, 1 / AT_DENOM[i]);
-  }
+  const pDirect = (model.directScale ?? 1) / AT_DIRECT_DENOM[i];
+  const r = BONUS_DENOM[i] * (1 / AT_DENOM[i] - pDirect);
+  const atBonus = binomial(rng, bonus, r);
   const m = createMachine('sim', 'm1', new Date(2026, 11, 5));
-  m.obs = { ...m.obs, totalG: N, normalG: N, cherry, bonusAdjust: bonus, atAdjust: at };
+  // ボーナスのうち AT当選は「ATの補正」で入れる（engine は ボーナス経由の AT として数える）
+  m.obs = { ...m.obs, totalG: N, normalG: N, cherry, bonusAdjust: bonus, atAdjust: atBonus };
   m.periods[0] = { ...m.periods[0], morning: false, suika, suikaCz: cz };
   return m;
 }
 
-/** 重みの組（数字のみの4項目） */
+/** 重みの組（数字のみの4項目。ボーナス初当たりとボーナス→AT当選に同じ重み） */
 export function weightSettings(bonusAt) {
   const st = defaultSettings();
-  st.weights = { ...st.weights, bonus: bonusAt, at: bonusAt };
+  st.weights = { ...st.weights, bonus: bonusAt, atPerBonus: bonusAt };
   st.cherryZeroIsData = true; // シミュレーションでは0回も本当のデータ
   return st;
 }
@@ -130,9 +129,9 @@ export function llrSlope(rows, N) {
 export const SIM_NS = Object.freeze([1000, 3000, 6000]);
 export const SIM_WEIGHTS = Object.freeze([1, 0.7]);
 export const SIM_MODELS = Object.freeze([
-  { id: 'indep', name: '独立（ボーナスとATが別々）', model: { kind: 'independent' } },
-  { id: 'f05', name: '重なり f=0.5（ATの半分がボーナス経由）', model: { kind: 'overlap', f: 0.5 } },
-  { id: 'f1', name: '重なり f=1（ATが全部ボーナス経由）', model: { kind: 'overlap', f: 1 } },
+  { id: 'struct', name: '実機の形（AT直撃は実践値どおり）', model: { kind: 'struct', directScale: 1 } },
+  { id: 'd0', name: '実践値がずれていた：本当は直撃なし', model: { kind: 'struct', directScale: 0 } },
+  { id: 'd2', name: '実践値がずれていた：本当は直撃が2倍', model: { kind: 'struct', directScale: 2 } },
 ]);
 
 /**
@@ -151,14 +150,21 @@ export function runAll(trialsPerSetting = 1000) {
   return results;
 }
 
-/** 第6章の見積もり（KL ダイバージェンス。1000Gあたり、設定6 vs 設定1）を式で計算する */
+/**
+ * 第6章の見積もり（KL ダイバージェンス。1000Gあたり、真の設定6・設定6 vs 設定1）を式で計算する。
+ * 2026-12-05 フェーズ4：ボーナス初当たり＋ボーナス→AT当選（ボーナスの期待回数 × 割合の KL）。
+ * atFirstOld は前の版の「AT初当たりを独立に足した」値（比較用。ボーナス経由の AT を二重に数えていた分）
+ */
 export function analyticKl61(bonusAtWeight = 1) {
   const kl = (p, q) => p * Math.log(p / q) + (1 - p) * Math.log((1 - p) / (1 - q));
   const per = 1000;
+  const r = (i) => BONUS_DENOM[i] * (1 / AT_DENOM[i] - 1 / AT_DIRECT_DENOM[i]);
   const cherry = per * kl(1 / CHERRY_WEAK_DENOM[5], 1 / CHERRY_WEAK_DENOM[0]);
   const suika = (per / COMMON_DENOM.suika) * kl(SUIKA_CZ_PCT[5] / 100, SUIKA_CZ_PCT[0] / 100);
   const bonus = per * kl(1 / BONUS_DENOM[5], 1 / BONUS_DENOM[0]);
-  const at = per * kl(1 / AT_DENOM[5], 1 / AT_DENOM[0]);
-  const total = cherry + suika + bonusAtWeight * (bonus + at);
-  return { cherry, suika, bonus, at, total, gTo10x: (Math.log(10) / total) * 1000 };
+  const atPerBonus = (per / BONUS_DENOM[5]) * kl(r(5), r(0));
+  const atDirect = per * kl(1 / AT_DIRECT_DENOM[5], 1 / AT_DIRECT_DENOM[0]);
+  const atFirstOld = per * kl(1 / AT_DENOM[5], 1 / AT_DENOM[0]);
+  const total = cherry + suika + bonusAtWeight * (bonus + atPerBonus);
+  return { cherry, suika, bonus, atPerBonus, atDirect, atFirstOld, total, gTo10x: (Math.log(10) / total) * 1000 };
 }

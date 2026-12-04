@@ -1,7 +1,9 @@
-// 設定（判別タブの歯車）：計算の設定・実機で確かめること（第13章）の切り替え・判定ラベル・交換単価・バックアップ・全データ削除
+// 設定（判別タブの歯車）：計算の設定・実機で確かめること（第13章）の切り替え・判定ラベル・交換単価・続行／ヤメの目安・
+// 画面を点けたまま・バックアップ・全データ削除
 // 保存は「保存する」ボタンだけ（入力欄の Enter はキーボードを閉じるだけ）。値の範囲は storage.js の sanitizeSettings で直す。
+// 「画面を点けたまま」だけは押すとすぐ切り替わる（端末ごと。保存キー slotnavi:wake）。
 
-import { SPEC_VERSION } from './spec.js';
+import { SPEC_VERSION, PRIOR_EXAMPLES } from './spec.js';
 import { defaultSettings, sanitizeSettings } from './storage.js';
 import {
   $, $$, esc, parseNum, openSheet, closeSheet, sheetHead, calmEnter, confirmDialog,
@@ -35,7 +37,7 @@ const seg = (path, label, options, current, sub = '') => `
 
 const EXCHANGE = [['20', '等価（20円）'], ['17.86', '5.6枚（17.86円）'], ['custom', 'その他']];
 
-function html(s, appVersion) {
+function html(s, appVersion, wake = { supported: false, on: false }) {
   const exPreset = EXCHANGE.find(([v]) => v !== 'custom' && Math.abs(Number(v) - s.exchangeYen) < 0.005)?.[0] ?? 'custom';
   return `
   ${sheetHead('設定', '仮の数字・実機で確かめることは、ここで変えられます')}
@@ -46,21 +48,25 @@ function html(s, appVersion) {
     ${toggle('excludeSanaSuika', s.excludeSanaSuika, 'さなの区間のスイカを集計から外す', '推定がさなの区間は、スイカ→CZ率の集計に入れない（自信度が低くても外す）')}
     ${seg('cherryDenominator', '弱チェリーの分母', [['total', '総G'], ['normal', '通常時G']], s.cherryDenominator, '全状態共通の確率なら総G')}
     ${toggle('cherryZeroIsData', s.cherryZeroIsData, '弱チェリー0回もデータとして使う', 'オフ＝0回のうちは未入力扱い（数え忘れ対策）')}
-    ${seg('firstHitUse', '初当たり確率で使うもの', [['both', '両方'], ['bonus', 'ボーナスだけ'], ['at', 'ATだけ']], s.firstHitUse, 'ボーナスとATは独立でないため')}
     ${toggle('atDirectMorning', s.atDirectMorning, '朝一の区間のAT直撃も数える', 'オフ＝朝一の直撃は記録だけ')}
     ${seg('atDirectColumn', 'AT直撃を入れる列', [['hint', '示唆込みだけ'], ['number', '数字のみにも']], s.atDirectColumn)}
     ${seg('hintPlainLevel', '強弱の記載がない示唆（STORYなど）', [['strong', '強として読む'], ['weak', '弱として読む']], s.hintPlainLevel)}
 
     <h3 class="sec-title">事前確率</h3>
-    <p class="hint">設定1〜6の見込みの比（合計は自動で1にします）。均等なら全部1。</p>
+    <p class="hint">設定1〜6の見込みの比（合計は自動で1にします）。均等なら全部1。<b>期待機械割と続行・ヤメの目安は、事前確率で大きく変わります。</b></p>
+    <div class="btn-grid cols-2 mb-8">
+      <button type="button" class="btn btn-small" data-action="st-prior" data-v="uniform">均等にする</button>
+      <button type="button" class="btn btn-small" data-action="st-prior" data-v="low">低設定寄りの例</button>
+    </div>
     ${six('prior', '事前確率', s.prior)}
+    <p class="hint">低設定寄りの例＝40・22・15・10・8・5（例であって、実際の店の分布ではありません）。</p>
 
     <h3 class="sec-title">項目の重み（0〜5。仮の数字）</h3>
     <div class="num-grid">
       ${num('weights.cherry', '弱チェリー', s.weights.cherry)}
       ${num('weights.czSuika', 'スイカ→CZ', s.weights.czSuika)}
-      ${num('weights.bonus', 'ボーナス初当たり', s.weights.bonus, { hint: '重なりのため0.7' })}
-      ${num('weights.at', 'AT初当たり', s.weights.at, { hint: '重なりのため0.7' })}
+      ${num('weights.bonus', 'ボーナス初当たり', s.weights.bonus)}
+      ${num('weights.atPerBonus', 'ボーナス→AT当選', s.weights.atPerBonus, { hint: 'ボーナスのうち' })}
       ${num('weights.episode', 'エピボのキャラ', s.weights.episode)}
       ${num('weights.mitama', 'みたま発展', s.weights.mitama)}
       ${num('weights.mode', '推定モード', s.weights.mode)}
@@ -100,19 +106,35 @@ function html(s, appVersion) {
       ${num('judge.low', '低設定寄り', s.judge.low, { scale: 100, unit: '%', hint: '設定4以上' })}
     </div>
 
-    <h3 class="sec-title">収支（期待収支はフェーズ4で使う）</h3>
+    <h3 class="sec-title">収支</h3>
     ${seg('exchangePreset', '交換単価（1枚あたり）', EXCHANGE, exPreset)}
     <div class="num-grid cols-3">
       ${num('exchangeYen', '交換単価', s.exchangeYen, { unit: '円' })}
       ${num('lendYen', '貸出単価', s.lendYen, { unit: '円' })}
       ${num('gPerHour', '1時間のG数', s.gPerHour, { unit: 'G' })}
     </div>
+    <p class="hint">期待収支＝1,000Gあたり 3×(期待機械割−1)×1000枚 × 交換単価。貸出単価は、現金で打ったときの損を出すのに使います。</p>
+
+    <h3 class="sec-title">続行／ヤメの目安（期待機械割）</h3>
+    <div class="num-grid cols-2">
+      ${num('advice.keep', '続行', s.advice.keep, { unit: '%', hint: 'これ以上なら続行' })}
+      ${num('advice.stop', 'ヤメ', s.advice.stop, { unit: '%', hint: 'これ未満ならヤメ' })}
+    </div>
+    <p class="hint">その間は「様子見」。判定が「情報不足」のあいだは「まだ判断できない」と出します。</p>
 
     <div class="sheet-actions sticky">
       <button type="button" class="btn" data-action="st-defaults">既定に戻す</button>
       <button type="submit" class="btn btn-primary" id="st-save">保存する</button>
     </div>
   </form>
+
+  <h3 class="sec-title">画面</h3>
+  ${wake.supported
+    ? `<button type="button" class="toggle" data-action="wake-toggle" id="wake-toggle" aria-pressed="${wake.on ? 'true' : 'false'}">
+      <span class="toggle-text"><span class="toggle-label">画面を点けたままにする</span><span class="toggle-sub">このアプリを開いているあいだ、画面が暗くならない（電池を使います）。押すとすぐ切り替わります（この端末だけ）</span></span>
+      <span class="toggle-switch" aria-hidden="true"></span>
+    </button>`
+    : '<p class="hint" id="wake-unsupported">この端末のブラウザでは「画面を点けたままにする」が使えません。</p>'}
 
   <h3 class="sec-title">データ</h3>
   <p class="hint">データはこの端末の中だけにあります（外に送りません）。ときどきバックアップを書き出してください。</p>
@@ -126,7 +148,7 @@ function html(s, appVersion) {
 }
 
 export function openSettings(ctx) {
-  openSheet(html(ctx.settings, ctx.appVersion));
+  openSheet(html(ctx.settings, ctx.appVersion, ctx.wake));
   const form = $('#settings-form');
   calmEnter(form);
   form.addEventListener('submit', (e) => { e.preventDefault(); save(ctx); });
@@ -172,6 +194,12 @@ function save(ctx) {
   }
   if (s.judge.low >= s.judge.high) {
     $('#st-err').textContent = '判定ラベル：低設定寄りは、高設定寄りより小さくしてください';
+    $('#st-err').scrollIntoView({ block: 'center' });
+    return;
+  }
+  if (s.advice.stop > s.advice.keep) {
+    $('#st-err').textContent = '続行／ヤメの目安：ヤメのラインは、続行のライン以下にしてください';
+    $('#st-err').scrollIntoView({ block: 'center' });
     return;
   }
   const warnings = [];
@@ -188,6 +216,18 @@ export const actions = {
     if (group.dataset.seg === 'exchangePreset' && el.dataset.v !== 'custom') {
       $('[data-path="exchangeYen"]').value = el.dataset.v;
     }
+  },
+  // 事前確率のプリセット：6つの欄に入れるだけ（保存は［保存する］）
+  'st-prior'(el) {
+    const v = PRIOR_EXAMPLES[el.dataset.v];
+    if (!v) return;
+    v.forEach((x, i) => { $(`[data-path="prior.${i}"]`).value = String(x); });
+  },
+  // 画面を点けたまま：押すとすぐ切り替わる（端末ごとの設定。バックアップには入れない）
+  async 'wake-toggle'(el, ctx) {
+    const on = el.getAttribute('aria-pressed') !== 'true';
+    el.setAttribute('aria-pressed', String(on));
+    await ctx.wake.set(on);
   },
   async 'st-defaults'(el, ctx) {
     const ok = await confirmDialog({ title: '設定を既定に戻しますか？', message: '台の記録はそのままです（元に戻すで戻せます）', okLabel: '既定に戻す' });

@@ -18,7 +18,7 @@ export function sampleData() {
   ];
   m.hits = [
     { id: 'h1', kind: 'big', pt: 200, via: 'pt', at: true, periodId: 'p1', createdAt: '2026-12-05T10:20:00', detail: { endScreen: 'big-iroha-yachiyo-tsuruno' } },
-    { id: 'h2', kind: 'epi', pt: 400, via: 'strongCherry', at: false, periodId: 'p2', createdAt: '2026-12-05T11:05:00', detail: { chara: 'felicia', kuroeChallenge: false } },
+    { id: 'h2', kind: 'epi', pt: 400, via: 'strongCherry', at: true, periodId: 'p2', createdAt: '2026-12-05T11:05:00', detail: { chara: 'felicia', kuroeChallenge: false } },
     { id: 'h3', kind: 'mitama', pt: 100, via: 'cz', at: null, periodId: 'p3', createdAt: '2026-12-05T11:40:00', detail: { hatten: 'lv3' } },
   ];
   m.ats = [];

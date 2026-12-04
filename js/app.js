@@ -19,11 +19,12 @@ import * as atView from './view-at.js';
 import * as resultView from './view-result.js';
 import { actions as settingsActions } from './view-settings.js';
 
-export const APP_VERSION = '0.3.1';
+export const APP_VERSION = '0.4.0';
 
 const TABS = ['total', 'normal', 'bonus', 'at', 'result'];
 const VIEWS = { total: totalView, normal: normalView, bonus: bonusView, at: atView, result: resultView };
 const TAB_KEY = 'slotnavi:tab'; // 最後に開いていたタブ（保存キーは必ず slotnavi: から）
+const WAKE_KEY = 'slotnavi:wake'; // 画面を点けたままにする（端末ごと。'1'＝オン）
 const UNDO_MAX = 60;
 
 let data;
@@ -33,11 +34,44 @@ let machineSort = 'created';
 
 const currentMachine = (d = data) => d.machines.find((m) => m.id === d.currentId) || d.machines[0];
 
+// ---- 画面を点けたまま（Screen Wake Lock。フェーズ4）-------------------------------------
+// アプリが前に出ているあいだだけ効く（ほかのアプリに切り替えると、ブラウザが自動で外す）。戻ってきたら取り直す。
+
+const wake = {
+  supported: typeof navigator !== 'undefined' && 'wakeLock' in navigator,
+  on: false,
+  lock: null,
+  async acquire() {
+    if (!this.supported || !this.on || this.lock || document.visibilityState !== 'visible') return;
+    try {
+      const lock = await navigator.wakeLock.request('screen');
+      this.lock = lock;
+      lock.addEventListener('release', () => { if (this.lock === lock) this.lock = null; });
+    } catch {
+      this.lock = null; // 電池の節約モードなどで断られたときは、何もしない（次に押したとき・戻ってきたときにまた試す）
+    }
+  },
+  async set(on) {
+    this.on = !!on;
+    try { localStorage.setItem(WAKE_KEY, this.on ? '1' : '0'); } catch { /* 保存できなくても続ける */ }
+    if (this.on) {
+      await this.acquire();
+      toast('画面を点けたままにします（このアプリを開いているあいだ）');
+    } else {
+      const lock = this.lock;
+      this.lock = null;
+      try { await lock?.release(); } catch { /* 何もしない */ }
+      toast('画面を点けたままにするのをやめました');
+    }
+  },
+};
+
 function ctx() {
   const m = currentMachine();
   return {
     data, m, settings: data.settings, result: computeResult(m, data.settings), appVersion: APP_VERSION,
     commit, render, replaceData,
+    wake: { supported: wake.supported, on: wake.on, set: (on) => wake.set(on) },
     fresh: ctx, // 保存したあとの新しい ctx（開いているシートを描き直すとき）
   };
 }
@@ -300,6 +334,7 @@ const ACTIONS = {
 };
 
 function onClick(e) {
+  if (wake.on && !wake.lock) wake.acquire(); // 開いたときに取れなかったら、画面を押したときにもう一度
   const el = e.target.closest('[data-action]');
   if (!el || el.disabled || el.getAttribute('aria-disabled') === 'true') return;
   const fn = ACTIONS[el.dataset.action];
@@ -330,7 +365,10 @@ async function start() {
   try {
     const t = localStorage.getItem(TAB_KEY);
     if (TABS.includes(t)) tab = t;
+    wake.on = wake.supported && localStorage.getItem(WAKE_KEY) === '1';
   } catch { /* 何もしない */ }
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') wake.acquire(); });
+  wake.acquire();
   setupDialogs();
   setupToast();
   fillIcons();

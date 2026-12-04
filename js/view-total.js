@@ -2,9 +2,9 @@
 // 計算は engine.js を呼ぶだけ。
 
 import { CHERRY_WEAK_DENOM, BONUS_DENOM, AT_DENOM } from './spec.js';
-import { countFirstHits, observedDenominator, sumNormalGLog } from './engine.js';
+import { countFirstHits, observedDenominator, sumNormalGLog, atPerBonusRate } from './engine.js';
 import {
-  $, esc, fmtInt, denom, buzz, askNumber, openSheet, closeSheet, updateSheet, sheetHead, numpadKeys, applyNumpadKey,
+  $, esc, fmtInt, denom, pct, buzz, askNumber, openSheet, closeSheet, updateSheet, sheetHead, numpadKeys, applyNumpadKey,
 } from './ui.js';
 import { icon } from './icons.js';
 
@@ -30,6 +30,8 @@ export function render(ctx) {
   const ng = o.normalG;
   const bonusRate = observedDenominator(c.bonus, ng);
   const atRate = observedDenominator(c.at, ng);
+  const perBonus = c.bonus > 0 ? c.bonusAt / c.bonus : null;
+  const rateTable = atPerBonusRate(settings.atDirectRate);
   const cherryItem = ctx.result.items.find((it) => it.id === 'cherry');
 
   return `
@@ -72,29 +74,32 @@ export function render(ctx) {
       <button type="button" class="btn" data-action="ng-input">直接入力</button>
       <button type="button" class="btn" data-action="ng-history">履歴から計算</button>
     </div>
-    <p class="hint">入れたときだけ、ボーナス・AT・AT直撃の初当たり確率を計算に入れます（通常時のGあたり）。台データの当たり履歴のG数から計算できます。</p>
+    <p class="hint">入れたときだけ、ボーナス・AT直撃の初当たり確率を計算に入れます（通常時のGあたり）。台データの当たり履歴のG数から計算できます。</p>
     <dl class="kv">
       <div><dt>ボーナス初当たり</dt><dd><b>${denom(bonusRate)}</b>（${c.bonus}回）</dd></div>
-      <div><dt>AT初当たり</dt><dd><b>${denom(atRate)}</b>（${c.at}回）</dd></div>
+      <div><dt>ボーナス→AT当選</dt><dd id="per-bonus"><b>${perBonus === null ? '—' : pct(perBonus)}</b>（${c.bonusAt}／${c.bonus}回）</dd></div>
+      <div><dt>AT初当たり（参考）</dt><dd><b>${denom(atRate)}</b>（${c.at}回）</dd></div>
     </dl>
+    <p class="hint">ATはボーナス経由か AT直撃なので、計算では「ボーナス初当たり」「ボーナスのうちAT当選の割合」「AT直撃（示唆込み）」に分けます（同じATを二重に数えないため）。エピボはAT確定。AT当選が未入力のボーナスは「なし」として数えます。</p>
     <details class="more">
-      <summary>設定1〜6の初当たり確率</summary>
-      <p class="table-cap">ボーナス</p>${settingTable(BONUS_DENOM, bonusRate, (v) => v.toFixed(0))}
-      <p class="table-cap">AT</p>${settingTable(AT_DENOM, atRate, (v) => v.toFixed(0))}
+      <summary>設定1〜6の初当たり確率・AT当選の割合</summary>
+      <p class="table-cap">ボーナス初当たり</p>${settingTable(BONUS_DENOM, bonusRate, (v) => v.toFixed(0))}
+      <p class="table-cap">ボーナス→AT当選（AT初当たりから AT直撃の分を引いた割合）</p>${settingTable(rateTable, perBonus, (v) => `${(100 * v).toFixed(1)}%`)}
+      <p class="table-cap">AT初当たり（参考。計算には使わない）</p>${settingTable(AT_DENOM, atRate, (v) => v.toFixed(0))}
     </details>
   </section>
 
   <section class="card" aria-labelledby="h-adjust">
     <div class="card-head"><h2 id="h-adjust">回数の補正</h2><span class="card-sub">記録がない分</span></div>
-    <p class="hint">打つ前の当たりなど、記録していない回数を足します（台選びでデータカウンタの回数だけ見たときなど）。</p>
+    <p class="hint">打つ前の当たりなど、記録していない回数を足します（台選びでデータカウンタの回数だけ見たときなど）。ATの補正は「ボーナスのうちATに当たった回数」として数えます（直撃は少ないので区別しません）。</p>
     ${adjustRow('ボーナス', 'bonusAdjust', c.bonusRecorded, c.bonusAdjust)}
-    ${adjustRow('AT', 'atAdjust', c.atRecorded, c.atAdjust)}
+    ${adjustRow('AT', 'atAdjust', c.atRecorded, c.atAdjust, 'ボーナス経由')}
   </section>`;
 }
 
-const adjustRow = (label, key, recorded, adjust) => `
+const adjustRow = (label, key, recorded, adjust, sub = '') => `
   <div class="adjust-row">
-    <div class="adjust-text"><span class="adjust-label">${label}</span><span class="muted">記録 ${recorded}回 ＋ 補正</span></div>
+    <div class="adjust-text"><span class="adjust-label">${label}${sub ? `<span class="muted">（${sub}）</span>` : ''}</span><span class="muted">記録 ${recorded}回 ＋ 補正</span></div>
     <div class="stepper">
       <button type="button" class="btn" data-action="adj" data-k="${key}" data-v="-1" aria-label="${label}の補正 −1" ${adjust <= 0 ? 'disabled' : ''}>−</button>
       <output class="stepper-num" id="adj-${key}">${adjust}</output>

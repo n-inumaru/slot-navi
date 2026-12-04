@@ -85,6 +85,20 @@ for (const [t, h] of Object.entries(HEADS)) {
   ok((await page.getAttribute(`.tabbar [data-tab="${t}"]`, 'aria-current')) === 'page', `${t} タブが選ばれている印`);
   if (t === 'at') ok(!(await text('#view')).includes('準備中') && (await page.locator('[data-action="at-add-return"]').count()) === 1, 'AT中タブ（準備中ではない・引き戻しの追加ボタン）');
 }
+
+step('空の状態（データなし）：各タブに案内が出る・期待収支は「まだ判断できない」');
+await tab('normal');
+ok((await text('#view')).includes('まだありません'), '通常時：当たりの記録「まだありません」');
+await tab('bonus');
+ok((await text('#view')).includes('まだありません'), 'ボーナス：「まだありません」と記録のしかた');
+await tab('at');
+ok((await text('#view')).includes('まだありません'), 'AT中：「まだありません」と記録のしかた');
+await tab('result');
+const advEmpty = await page.locator('#money-table .advice').allInnerTexts();
+ok(advEmpty.length === 2 && advEmpty.every((x) => x === 'まだ判断できない'), `期待収支の目安は2列とも「まだ判断できない」（${advEmpty.join('／')}）`);
+ok((await text('#money-table')).includes('105.0%') && (await text('#prior-note')).includes('約105.0%') && (await text('#prior-note')).includes('約101.3%'), '事前＝均等なら約105.0%・低設定寄りの例なら約101.3%（事前確率の影響を画面に書く）');
+ok((await page.locator('#cash-loss').count()) === 0, '等価（貸出20円・交換20円）なら現金の損の説明は出ない');
+await shot('result-empty', true);
 await tab('total');
 
 step('総G：＋／−・元に戻す');
@@ -198,7 +212,8 @@ await page.click('[data-action="hit-save"]');
 mm = await cur();
 ok(mm.hits[1].via === 'strongCherry' && mm.hits[1].pt === 400 && mm.hits[1].periodId === 'p2', 'エピボ（強チェリー・400pt台）が区間2に入る');
 ok(mm.hits.length === 3 && mm.hits[2].kind === 'atDirect' && mm.hits[2].pt === null && mm.hits[2].periodId === 'p3', 'AT直撃（pt不明）が区間3に入る');
-ok(mm.ats.length === 1 && mm.ats[0].trigger === 'direct', 'AT直撃 → AT記録（契機：直撃）を自動で作る');
+ok(mm.hits[1].at === true && mm.ats.some((a) => a.trigger === 'bonus' && a.hitId === mm.hits[1].id), 'エピボは AT確定 → 記録した時点で AT当選あり・AT記録（契機：ボーナス）を作る');
+ok(mm.ats.length === 2 && mm.ats.some((a) => a.trigger === 'direct' && a.hitId === mm.hits[2].id), 'AT直撃 → AT記録（契機：直撃）を自動で作る');
 ok((await text('#period-badge')) === '区間4', 'AT当選のあとの区間4は朝一ではない');
 ok((await text('#view')).includes('強チェリー・400pt台'), '当たりの一覧に契機が出る');
 
@@ -224,12 +239,18 @@ const big = mm.hits.find((h) => h.kind === 'big');
 ok(big.detail.endScreen === 'big-kyubey-small' && big.at === true, '終了画面・AT当選が保存される');
 ok(mm.ats.some((a) => a.trigger === 'bonus' && a.hitId === big.id), 'AT当選あり → AT記録（契機：ボーナス）を自動で作る');
 ok(JSON.stringify(mm.periods.map((p) => p.morning)) === '[true,false,false,false]', 'あとから AT当選ありにすると、区間2以降は朝一でなくなる');
+ok((await text('#bonus-at')) === '2回', 'ボーナスタブ：うちAT当選 2回（BIG・エピボ）');
+await page.click(`.view [data-action="hit-open"][data-id="${mm.hits[1].id}"]`);
+await sheetOpen();
+ok((await page.locator('#sheet [data-action="hd-at"]').count()) === 0 && (await text('#hd-at-fixed')).includes('AT確定'), 'エピボの詳細シート：AT当選は「あり（AT確定）」で選べない');
+await page.click('#sheet [data-action="close-sheet"]');
+await sheetClosed();
 
 step('AT中タブ：一覧（契機）と詳細シート');
 await tab('at');
 ok((await text('#view')).includes('ボーナス経由') && (await text('#view')).includes('AT直撃'), 'AT中タブの一覧に、ボーナス経由・AT直撃');
-ok((await text('#view')).includes('AT初当たり 2回'), 'AT初当たり 2回');
-const bonusAt = mm.ats.find((a) => a.trigger === 'bonus');
+ok((await text('#view')).includes('AT初当たり 3回'), 'AT初当たり 3回（BIG・エピボ・直撃）');
+const bonusAt = mm.ats.find((a) => a.hitId === big.id);
 await page.click(`.view [data-action="at-open"][data-id="${bonusAt.id}"]`);
 await sheetOpen();
 ok((await text('#sheet h2')).includes('の示唆'), 'ATの詳細シートが開く');
@@ -271,8 +292,7 @@ const atNow = (await cur()).ats.find((a) => a.id === bonusAt.id);
 ok(atNow.endScreen === 'at-magius' && atNow.plate === 'gold' && JSON.stringify(atNow.charaIntro) === '[6]', 'AT終了画面・プレート・キャラ紹介が保存される');
 const sheetSmall = await page.evaluate(() => [...document.querySelectorAll('#sheet button')].filter((b) => {
   const r = b.getBoundingClientRect();
-  const min = b.classList.contains('chip') || b.classList.contains('link-btn') ? 44 : 48;
-  return r.width > 0 && r.height < min - 0.5;
+  return r.width > 0 && r.height < 48 - 0.5;
 }).map((b) => b.textContent.trim().slice(0, 10)));
 ok(sheetSmall.length === 0, `シートのボタンも48px以上${sheetSmall.length ? `（${sheetSmall.join('、')}）` : ''}`);
 await shot('at-sheet-full', true);
@@ -290,7 +310,7 @@ await page.click('#sheet .sheet-actions [data-action="close-sheet"]');
 await sheetClosed();
 mm = await cur();
 ok(mm.ats.some((a) => a.trigger === 'return' && a.cards[0] === 'card-fukurou'), '引き戻しのATに示唆が入る');
-ok((await text('#view')).includes('AT初当たり 2回'), '引き戻しは AT初当たりに数えない（2回のまま）');
+ok((await text('#view')).includes('AT初当たり 3回'), '引き戻しは AT初当たりに数えない（3回のまま）');
 const ret = mm.ats.find((a) => a.trigger === 'return');
 await page.click(`.view [data-action="at-open"][data-id="${ret.id}"]`);
 await sheetOpen();
@@ -324,13 +344,13 @@ await page.click('#sheet [data-action="hd-save"]');
 await page.waitForFunction(() => document.getElementById('modal').open);
 ok((await text('#modal')).includes('AT中の示唆'), '示唆が入っているので確認が出る');
 await answer(false);
-ok((await cur()).ats.some((a) => a.trigger === 'bonus'), '「やめる」なら消えない');
+ok((await cur()).ats.some((a) => a.hitId === 'h1'), '「やめる」なら消えない');
 await page.click('#sheet [data-action="hd-save"]');
 await answer(true);
 await sheetClosed();
-ok(!(await cur()).ats.some((a) => a.trigger === 'bonus'), 'ボーナス経由の AT 記録が消える');
+ok(!(await cur()).ats.some((a) => a.hitId === 'h1'), 'BIG の AT 記録が消える（エピボの AT は残る）');
 await page.click('#undo-btn');
-ok((await cur()).ats.some((a) => a.trigger === 'bonus' && a.stories.length === 2), '［戻す］で AT の記録と示唆が戻る');
+ok((await cur()).ats.some((a) => a.hitId === 'h1' && a.stories.length === 2), '［戻す］で AT の記録と示唆が戻る');
 
 step('当たりの削除（確認つき）→ 前後の区間を1つにまとめる');
 await tab('normal');
@@ -420,6 +440,60 @@ ok((await text('#view')).includes('70%以上で「高設定寄り」'), '判別�
 await page.click('#undo-btn');
 ok((await saved()).settings.judge.high === 0.65, '［戻す］で設定も戻る');
 
+step('期待収支：交換単価 5.6枚・事前確率のプリセット・続行／ヤメの目安（フェーズ4）');
+ok((await page.locator('#money-table .advice').count()) === 2, '判別タブに期待収支（目安は2列）');
+await page.click('[data-action="open-settings"]');
+await sheetOpen();
+ok((await page.locator('#sheet [data-seg="firstHitUse"]').count()) === 0 && (await page.locator('#sheet [data-path="weights.atPerBonus"]').count()) === 1, '「初当たり確率で使うもの」はなくなり、重みは「ボーナス→AT当選」');
+ok((await page.inputValue('[data-path="weights.bonus"]')) === '1', 'ボーナス初当たりの重みの既定は1（重なりを直した）');
+const settingsSmall = await page.evaluate(() => [...document.querySelectorAll('#sheet button')].filter((b) => {
+  const r = b.getBoundingClientRect();
+  return r.width > 0 && r.height < 48 - 0.5;
+}).map((b) => b.textContent.trim().slice(0, 10)));
+ok(settingsSmall.length === 0, `設定のシートのボタンも48px以上${settingsSmall.length ? `（${settingsSmall.join('、')}）` : ''}`);
+await page.click('#sheet [data-action="st-seg"][data-path="exchangePreset"][data-v="17.86"]');
+await page.click('#sheet [data-action="st-prior"][data-v="low"]');
+ok((await page.inputValue('[data-path="prior.0"]')) === '40' && (await page.inputValue('[data-path="prior.5"]')) === '5', '「低設定寄りの例」で6つの欄に 40〜5 が入る');
+await page.fill('[data-path="advice.stop"]', '103');
+await page.click('#st-save');
+ok((await text('#st-err')).includes('ヤメのラインは'), 'ヤメのラインが続行より高いとエラー（保存しない）');
+await page.fill('[data-path="advice.stop"]', '99');
+await page.click('#st-save');
+await sheetClosed();
+d = await saved();
+ok(Math.abs(d.settings.exchangeYen - 17.86) < 1e-9 && JSON.stringify(d.settings.prior) === '[40,22,15,10,8,5]' && d.settings.advice.stop === 99, '交換単価 17.86円・事前確率（低設定寄りの例）・ヤメ 99% が保存される');
+ok((await text('#cash-loss')).includes('約107円'), '貸出20円・交換17.86円 → 現金は1,000円ごとに約107円の損');
+ok((await text('#money-table')).includes('時給（800G）') && (await text('#money-table')).includes('枚'), '期待差枚・時給（1時間のG数）');
+ok((await text('#prior-note')).includes('低設定寄りの例（いまの設定）') && (await text('#prior-note')).includes('均等'), '事前確率を変えたときの期待機械割（均等・低設定寄りの例）');
+ok((await text('#view')).includes('99%未満＝ヤメ'), '目安の説明も 99% になる');
+await shot('result-money', true);
+await page.click('#undo-btn');
+ok((await saved()).settings.exchangeYen === 20 && (await saved()).settings.advice.stop === 100, '［戻す］で設定も戻る');
+
+step('画面を点けたまま（Screen Wake Lock）：押すとすぐ切り替わり、開き直しても覚えている');
+await page.click('[data-action="open-settings"]');
+await sheetOpen();
+if ((await page.locator('#wake-toggle').count()) === 1) {
+  ok((await page.getAttribute('#wake-toggle', 'aria-pressed')) === 'false', '既定はオフ（電池を使うため）');
+  await page.click('#wake-toggle');
+  ok((await page.getAttribute('#wake-toggle', 'aria-pressed')) === 'true' && (await page.evaluate(() => localStorage.getItem('slotnavi:wake'))) === '1', 'オンにすると、すぐ切り替わって slotnavi:wake に覚える');
+  await page.waitForFunction(() => document.querySelector('#toast .toast-text').textContent.includes('点けたまま'));
+  ok(true, 'お知らせ「画面を点けたままにします」');
+  await page.click('#sheet [data-action="close-sheet"]');
+  await sheetClosed();
+  await page.reload();
+  await page.waitForSelector('#app:not([hidden])');
+  await page.click('[data-action="open-settings"]');
+  await sheetOpen();
+  ok((await page.getAttribute('#wake-toggle', 'aria-pressed')) === 'true', '開き直してもオンのまま');
+  await page.click('#wake-toggle');
+  ok((await page.evaluate(() => localStorage.getItem('slotnavi:wake'))) === '0', 'オフに戻せる');
+} else {
+  ok((await text('#wake-unsupported')).includes('使えません'), 'この Chrome では使えない → そう書く');
+}
+await page.click('#sheet [data-action="close-sheet"]');
+await sheetClosed();
+
 step('バックアップの書き出し → 読み込み');
 await page.click('[data-action="open-settings"]');
 await sheetOpen();
@@ -479,16 +553,44 @@ await page.waitForSelector('#app:not([hidden])');
 await page.waitForTimeout(400);
 ok(!(await page.evaluate(() => document.querySelector('#toast .toast-text').textContent.includes('直しました'))), '開き直しても、もうお知らせは出ない');
 
-step('Pixel 9 の画面幅：ボタンが小さすぎない・隠れない・はみ出さない');
+step('長い台名：上の台の名前は「…」で切れて、はみ出さない。一覧・シートでは折り返す');
+const LONG = '架空のとても長い台の名前ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+await page.click('[data-action="open-machines"]');
+await sheetOpen();
+await page.click('#sheet .m-row.is-current [data-action="m-more"]');
+await page.click('#sheet [data-action="m-rename"]');
+await page.fill('#ask-text', LONG);
+await page.click('#sheet button[type="submit"]');
+await sheetClosed();
+const longCheck = await page.evaluate(() => {
+  const n = document.getElementById('machine-name');
+  const s = getComputedStyle(n);
+  return { cut: n.scrollWidth > n.clientWidth, ellipsis: s.textOverflow === 'ellipsis', overflow: document.documentElement.scrollWidth - window.innerWidth };
+});
+ok(longCheck.cut && longCheck.ellipsis && longCheck.overflow <= 0, '上の台の名前は「…」で切れて、画面が横にはみ出さない');
+await page.click('[data-action="open-machines"]');
+await sheetOpen();
+const listOverflow = await page.evaluate(() => { const i = document.querySelector('#sheet .sheet-inner'); return i.scrollWidth - i.clientWidth; });
+ok(listOverflow <= 0, '台の一覧でも横にはみ出さない（折り返す）');
+await page.click('#sheet .m-row.is-current [data-action="m-more"]');
+const menuOverflow = await page.evaluate(() => { const i = document.querySelector('#sheet .sheet-inner'); return i.scrollWidth - i.clientWidth; });
+ok(menuOverflow <= 0, '台の操作のシート（見出しに台名）も横にはみ出さない');
+await shot('long-name');
+await page.click('#sheet [data-action="close-sheet"]');
+await sheetClosed();
+await page.click('#undo-btn');
+ok((await text('#machine-name')) === '架空の123番', '［戻す］で名前が戻る');
+
+step('Pixel 9 の画面幅：ボタンが小さすぎない（48px以上）・隠れない・はみ出さない');
 for (const t of ['total', 'normal', 'bonus', 'at', 'result']) {
   await tab(t);
+  await page.evaluate(() => { for (const x of document.querySelectorAll('#view details')) x.open = true; }); // 開いた中のボタンも確かめる
   const r = await page.evaluate(() => {
     const small = [];
-    for (const b of document.querySelectorAll('#view button, .tabbar button, .topbar button')) {
+    for (const b of document.querySelectorAll('#view button, #view summary, .tabbar button, .topbar button')) {
       const rc = b.getBoundingClientRect();
       if (rc.width === 0) continue;
-      const min = b.classList.contains('link-btn') || b.classList.contains('chip') ? 44 : 48;
-      if (rc.height < min - 0.5) small.push(`${b.textContent.trim().slice(0, 12)}(${Math.round(rc.height)})`);
+      if (rc.height < 48 - 0.5) small.push(`${b.textContent.trim().slice(0, 12)}(${Math.round(rc.height)})`);
     }
     window.scrollTo(0, document.documentElement.scrollHeight);
     const all = [...document.querySelectorAll('#view button, #view .card')];
@@ -501,6 +603,42 @@ for (const t of ['total', 'normal', 'bonus', 'at', 'result']) {
   ok(r.lastBottom <= r.tabTop, `${t}：一番下までスクロールすると、最後の要素が下タブに隠れない`);
 }
 await page.evaluate(() => window.scrollTo(0, 0));
+
+step('ダーク表示：背景が暗く、文字・目安・判定ラベルが背景と見分けられる');
+await page.emulateMedia({ colorScheme: 'dark' });
+const lum = (rgb) => {
+  const [r, g, b] = rgb.match(/\d+(\.\d+)?/g).slice(0, 3).map(Number).map((v) => v / 255).map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+const contrast = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+for (const t of ['total', 'normal', 'bonus', 'at', 'result']) {
+  await tab(t);
+  const c = await page.evaluate(() => {
+    const card = document.querySelector('#view .card');
+    const h2 = card.querySelector('h2');
+    return { body: getComputedStyle(document.body).backgroundColor, card: getComputedStyle(card).backgroundColor, text: getComputedStyle(h2).color };
+  });
+  ok(lum(c.body) < 0.05 && contrast(c.text, c.card) >= 7, `${t}：ダークで背景が暗い・見出しのコントラスト ${contrast(c.text, c.card).toFixed(1)}`);
+}
+const chips = await page.evaluate(() => [...document.querySelectorAll('#money-table .advice, .judge')].map((el) => {
+  let bg = 'rgb(0, 0, 0)';
+  for (let n = el; n; n = n.parentElement) { const b = getComputedStyle(n).backgroundColor; if (!b.includes('rgba(0, 0, 0, 0)') && b !== 'transparent') { bg = b; break; } }
+  return { fg: getComputedStyle(el).color, bg, text: el.textContent.trim() };
+}));
+const worst = Math.min(...chips.map((x) => contrast(x.fg, x.bg)));
+ok(chips.length >= 4 && worst >= 4.5, `ダークで目安・判定ラベルの文字のコントラスト 4.5 以上（最小 ${worst.toFixed(1)}）`);
+await shot('dark-result', true);
+await tab('at');
+await shot('dark-at', true);
+await page.emulateMedia({ colorScheme: 'light' });
+await tab('result');
+const chipsLight = await page.evaluate(() => [...document.querySelectorAll('#money-table .advice, .judge')].map((el) => {
+  let bg = 'rgb(255, 255, 255)';
+  for (let n = el; n; n = n.parentElement) { const b = getComputedStyle(n).backgroundColor; if (!b.includes('rgba(0, 0, 0, 0)') && b !== 'transparent') { bg = b; break; } }
+  return { fg: getComputedStyle(el).color, bg };
+}));
+const worstLight = Math.min(...chipsLight.map((x) => contrast(x.fg, x.bg)));
+ok(worstLight >= 4.5, `ライトでも目安・判定ラベルのコントラスト 4.5 以上（最小 ${worstLight.toFixed(1)}）`);
 
 step('オフライン（機内モード）で開ける');
 await page.evaluate(() => navigator.serviceWorker.ready);
