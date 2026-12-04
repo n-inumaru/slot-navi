@@ -1,0 +1,5 @@
+# 公開しないもの
+CLAUDE.md
+docs/
+node_modules/
+*.log
