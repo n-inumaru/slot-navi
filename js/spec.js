@@ -11,10 +11,11 @@ export const SPEC_VERSION = 'magireco-2026-12-04';
 export const MACHINE_NAME = 'スマスロ マギアレコード 魔法少女まどか☆マギカ外伝';
 
 export const SOURCES = Object.freeze([
-  { id: 'analysis', label: '非公式の解析値（なな徹・ちょんぼりすた・flick7・pachislot.win。2026-12-04 確認）', note: '公式の判別表ではない' },
-  { id: 'atDirect', label: 'AT直撃は本人の実践値（2026-12-04）', note: '公式・解析サイトの値ではない。標本数は不明' },
-  { id: 'note', label: 'BIG・AT終了画面・当選pt台は、推定設定ごとの集計（スロタイガー・追試なし）から作った', note: '設定4・5・6の区別はできない' },
-  { id: 'hint', label: '示唆の倍率（弱・強）は公開された確率ではなく、仮の数字（設定で変更可）', note: '「設定○以上」「否定」も確定扱いにしない（下限 ε）' },
+  // label・note は画面の注意書きにそのまま出る（2026-12-05：集計の出どころは「推定設定ごとの集計（追試なし）」と書く）
+  { id: 'analysis', label: '数値は非公式の解析値（なな徹・ちょんぼりすた・flick7・pachislot.win。2026-12-04 確認）', note: '公式の判別表ではありません' },
+  { id: 'atDirect', label: 'AT直撃は本人の実践値（2026-12-04）', note: '公式・解析サイトの値ではありません。標本数は不明です' },
+  { id: 'note', label: '当選pt台・BIG終了画面・AT終了画面は、推定設定ごとの集計（追試なし）から作りました', note: '設定4・5・6の区別はできません' },
+  { id: 'hint', label: '示唆の倍率（弱・強）と項目の重みは、公開された確率ではなく仮の数字です（設定で変更可）', note: '「設定○以上」「否定」も確定扱いにしません（下限 ε）' },
 ]);
 
 export const SETTINGS = Object.freeze([1, 2, 3, 4, 5, 6]);
@@ -138,6 +139,12 @@ export const CALC_DEFAULTS = Object.freeze({
   empirical: EMPIRICAL_DEFAULT,
   /** 推定モードの自信度 c（第5-5章） */
   modeConf: Object.freeze({ high: 0.4, mid: 0.25, low: 0.15 }),
+  /**
+   * 判定ラベル（第7章・第13章-6。2026-12-05 ユーザー決定）：
+   * 6つの設定の確率の 最大÷最小 が infoRatio 未満なら「情報不足」。
+   * そうでなければ「設定4以上」の確率が high 以上＝高設定寄り、low 以下＝低設定寄り、その間＝五分
+   */
+  judge: Object.freeze({ infoRatio: 2, high: 0.65, low: 0.35 }),
 });
 
 // ---- 計算用の表（作り方を関数にしておく）----------------------------------

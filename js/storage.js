@@ -51,6 +51,7 @@ export function defaultSettings() {
     exchangeYen: 20,
     lendYen: 20,
     gPerHour: 800,
+    judge: { ...CALC_DEFAULTS.judge },
   };
 }
 
@@ -202,6 +203,12 @@ export function sanitizeSettings(raw, warnings = []) {
   out.exchangeYen = num(s.exchangeYen, 0.01, 1000, d.exchangeYen, 'exchangeYen', w);
   out.lendYen = num(s.lendYen, 0.01, 1000, d.lendYen, 'lendYen', w);
   out.gPerHour = num(s.gPerHour, 1, 5000, d.gPerHour, 'gPerHour', w);
+  // 判定ラベルのしきい値（フェーズ2で追加。古いデータにはないので既定値で補う＝format はそのまま）
+  out.judge = {
+    infoRatio: num(s.judge?.infoRatio, 1, 1000, d.judge.infoRatio, 'judge.infoRatio', w),
+    high: num(s.judge?.high, 0.5, 0.99, d.judge.high, 'judge.high', w),
+    low: num(s.judge?.low, 0.01, 0.5, d.judge.low, 'judge.low', w),
+  };
   return out;
 }
 

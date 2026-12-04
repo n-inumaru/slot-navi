@@ -9,7 +9,7 @@
 
 import {
   SPEC_VERSION, PAYOUT, BONUS_DENOM, AT_DENOM, CHERRY_WEAK_DENOM, SUIKA_CZ_PCT,
-  EPISODE_CHARAS, EPISODE_PROB, MITAMA_AT_PCT, MODE_PROB,
+  EPISODE_CHARAS, EPISODE_PROB, MITAMA_AT_PCT, MODE_PROB, CALC_DEFAULTS,
 } from './spec.js';
 import {
   eventOptions, bigEndVector, atEndVector, plateVector, cardVector, charaIntroVector, storyVector,
@@ -102,6 +102,36 @@ export function summarize(post) {
     six: clamp01(post[5]),
     payout: post.reduce((a, p, i) => a + p * PAYOUT[i], 0),
   };
+}
+
+export const JUDGE_LABELS = Object.freeze({ insufficient: '情報不足', low: '低設定寄り', even: '五分', high: '高設定寄り' });
+
+/**
+ * 判定ラベル（第7章の5。しきい値は 2026-12-05 ユーザー決定。設定の judge で変えられる）。
+ * 6つの設定の確率の 最大÷最小 が infoRatio 未満なら「情報不足」（データがまだ確率をほとんど動かしていない）。
+ * そうでなければ「設定4以上」の確率で、high 以上＝高設定寄り、low 以下＝低設定寄り、その間＝五分。
+ * @param {number[]} post 事後確率[6]
+ * @param {{infoRatio:number, high:number, low:number}} [judge]
+ * @returns {{id:'insufficient'|'low'|'even'|'high', label:string, atLeast4:number, ratio:number}}
+ */
+export function judgeLabel(post, judge = CALC_DEFAULTS.judge) {
+  const p = Array.isArray(post) && post.length === 6 && post.every((x) => Number.isFinite(x) && x >= 0) ? post : Array(6).fill(1 / 6);
+  const j = {
+    infoRatio: Number.isFinite(judge?.infoRatio) ? judge.infoRatio : CALC_DEFAULTS.judge.infoRatio,
+    high: Number.isFinite(judge?.high) ? judge.high : CALC_DEFAULTS.judge.high,
+    low: Number.isFinite(judge?.low) ? judge.low : CALC_DEFAULTS.judge.low,
+  };
+  const max = Math.max(...p);
+  const min = Math.min(...p);
+  const ratio = min > 0 ? max / min : Infinity;
+  const atLeast4 = clamp01(p[3] + p[4] + p[5]);
+  const tol = 1e-9; // ちょうど境界（表示が 65%）のときに、足し算の端数で外れないように
+  let id;
+  if (ratio < j.infoRatio) id = 'insufficient';
+  else if (atLeast4 >= j.high - tol) id = 'high';
+  else if (atLeast4 <= j.low + tol) id = 'low';
+  else id = 'even';
+  return { id, label: JUDGE_LABELS[id], atLeast4, ratio };
 }
 
 /** 出現率の分母（1/○ の ○）。回数0なら null */
@@ -392,6 +422,7 @@ export function computeResult(machine, settings) {
       posteriorUniform,
       summary: summarize(posterior),
       summaryUniform: summarize(posteriorUniform),
+      judge: judgeLabel(posterior, st.judge),
       logLik: total,
       effect61: total[5] - total[0],
     };
