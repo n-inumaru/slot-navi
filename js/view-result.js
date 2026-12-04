@@ -31,7 +31,7 @@ function itemDetail(it) {
     case 'atDirect': return `${d.k}回 ／ 通常時 ${d.n}G${d.morningExcluded ? `（朝一 ${d.morningExcluded}回は除く）` : ''}`;
     case 'pt': return `100〜299pt台 ${d.early}回・300〜899pt台 ${d.late}回${d.rareLate ? `（うちCZ・レア役で300pt台以上 ${d.rareLate}回）` : ''}`;
     case 'episode': return `${it.count}回${d.excluded ? `（集計外 ${d.excluded}）` : ''}`;
-    case 'mode': return `${it.count}回${d.merged ? `（同じAT間のいろは以外の続き ${d.merged}区間は1回にまとめた）` : ''}`;
+    case 'mode': return `${it.count}回${d.merged ? `（同じ抽選の結果を見ている ${d.merged}区間は1回にまとめた）` : ''}`;
     case 'card': return `${it.count}枚`;
     case 'story': return `${it.count}回（途中までは表の並びの平均）`;
     case 'atEnd': case 'plate': case 'charaIntro': case 'bigEnd': return `${it.count}回`;

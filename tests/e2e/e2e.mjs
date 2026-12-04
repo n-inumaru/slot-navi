@@ -457,6 +457,28 @@ ok(mine.every((k) => k.startsWith('slotnavi:')), `このアプリのキーは sl
 const other = await page.evaluate((ks) => Object.fromEntries(ks.map((k) => [k, localStorage.getItem(k)])), Object.keys(OTHER));
 ok(JSON.stringify(other) === JSON.stringify(OTHER), '完済ナビ・スタディナビの保存データ（架空）は変わっていない');
 
+step('前の版の記録：CZ経由の AT は読み込むときに外し、直したデータはすぐ保存する（お知らせは1回だけ）');
+const beforeLegacy = await saved();
+await page.evaluate(() => {
+  const d = JSON.parse(localStorage.getItem('slotnavi:v1'));
+  const mm = d.machines.find((x) => x.id === d.currentId);
+  mm.ats.push({ id: 'a99', trigger: 'cz', hitId: null, endScreen: null, plate: null, stories: [[5, 4]], cards: [], charaIntro: [] });
+  d.specVersion = 'magireco-2026-12-04';
+  localStorage.setItem('slotnavi:v1', JSON.stringify(d));
+});
+await page.reload();
+await page.waitForSelector('#app:not([hidden])');
+await page.waitForFunction(() => document.querySelector('#toast .toast-text').textContent.includes('保存データの一部を直しました'));
+ok(true, '読み込むと「保存データの一部を直しました」');
+d = await saved();
+ok(d.machines.every((x) => x.ats.every((a) => a.trigger !== 'cz')) && d.specVersion === beforeLegacy.specVersion, 'CZ経由の AT が外れて、すぐ保存されている');
+ok(JSON.stringify(d.machines) === JSON.stringify(beforeLegacy.machines), 'ほかの記録はそのまま');
+await page.evaluate(() => { document.querySelector('#toast .toast-text').textContent = ''; });
+await page.reload();
+await page.waitForSelector('#app:not([hidden])');
+await page.waitForTimeout(400);
+ok(!(await page.evaluate(() => document.querySelector('#toast .toast-text').textContent.includes('直しました'))), '開き直しても、もうお知らせは出ない');
+
 step('Pixel 9 の画面幅：ボタンが小さすぎない・隠れない・はみ出さない');
 for (const t of ['total', 'normal', 'bonus', 'at', 'result']) {
   await tab(t);

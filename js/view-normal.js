@@ -54,7 +54,7 @@ export function render(ctx) {
     <p class="field-label mt-12">自信度</p>
     ${choiceButtons('conf', CONF_IDS.map((v) => ({ v, label: CONF_LABELS[v], sub: CONF_SUBS[v] })), p.mode.conf, 'cols-3')}
     <p class="hint">ステージチェンジのアイキャッチで見分けます。キャラが出た＝高、マグカップなど＝中、推測＝低。「環いろは」のアイキャッチは「いろは以外」。強い示唆でも滞在は確実ではありません（32〜42%程度）。</p>
-    <p class="hint">区間（ボーナス）ごとに入れます。いろはのあいだはボーナスごとに移行抽選、いろは以外に移ったら次のAT終了まで同じモードなので、計算では同じAT間のいろは以外を1回にまとめます${modeItem?.detail?.merged ? `（いま ${modeItem.detail.merged}区間をまとめています）` : ''}。</p>
+    <p class="hint">区間（ボーナス）ごとに入れます。いろはのあいだは AT非当選の BIG・みたまのあとに移行抽選（エピボのあとは抽選なし）、いろは以外に移ったら次のAT終了まで同じモードなので、計算では同じ抽選の結果を1回にまとめます${modeItem?.detail?.merged ? `（いま ${modeItem.detail.merged}区間をまとめています）` : ''}。</p>
   </section>
 
   <section class="card" aria-labelledby="h-suika">

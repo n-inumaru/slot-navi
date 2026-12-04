@@ -396,7 +396,6 @@ details.more.small > summary { min-height: 40px; font-size: 13px; }
 .k-atDirect, .t-direct { border-color: var(--series-1); }
 .t-bonus { border-color: var(--series-2); }
 .t-return { border-style: dashed; }
-.t-cz { color: var(--text-2); }
 
 .m-row { display: flex; gap: 6px; align-items: stretch; }
 .m-row .row { flex: 1; min-width: 0; }

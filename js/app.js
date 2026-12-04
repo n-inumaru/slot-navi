@@ -19,7 +19,7 @@ import * as atView from './view-at.js';
 import * as resultView from './view-result.js';
 import { actions as settingsActions } from './view-settings.js';
 
-export const APP_VERSION = '0.3.0';
+export const APP_VERSION = '0.3.1';
 
 const TABS = ['total', 'normal', 'bonus', 'at', 'result'];
 const VIEWS = { total: totalView, normal: normalView, bonus: bonusView, at: atView, result: resultView };
@@ -348,7 +348,8 @@ async function start() {
   });
   $('#app').hidden = false;
   render();
-  if (loaded.status === 'new') saveData(data);
+  // 直したデータ（前の版の形・数値データの版の変更など）はすぐ保存する（開くたびに同じお知らせが出ないように）
+  if (loaded.status === 'new' || loaded.status === 'repaired') saveData(data);
   if (loaded.status === 'corrupt') {
     await alertDialog({ title: '保存データを読めませんでした', message: '初期データで始めます（元のデータは、この端末の中に退避しました）。' });
   } else if (loaded.status === 'unavailable') {

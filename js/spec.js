@@ -7,12 +7,13 @@
 //   - BIG・AT終了画面の件数：スロタイガーの集計（推定設定ごとの実戦データ・追試なし。数値のみ使用。2026-12-05 ユーザー決定）
 // 配列はすべて [設定1, 設定2, 設定3, 設定4, 設定5, 設定6] の順。
 
-export const SPEC_VERSION = 'magireco-2026-12-04';
+// 2026-12-05：ボーナス終了時のモード移行の表（MODE_BONUS_PCT）を足したので版を上げた
+export const SPEC_VERSION = 'magireco-2026-12-05';
 export const MACHINE_NAME = 'スマスロ マギアレコード 魔法少女まどか☆マギカ外伝';
 
 export const SOURCES = Object.freeze([
   // label・note は画面の注意書きにそのまま出る（2026-12-05：集計の出どころは「推定設定ごとの集計（追試なし）」と書く）
-  { id: 'analysis', label: '数値は非公式の解析値（なな徹・ちょんぼりすた・flick7・pachislot.win。2026-12-04 確認）', note: '公式の判別表ではありません' },
+  { id: 'analysis', label: '数値は非公式の解析値（なな徹・ちょんぼりすた・flick7・pachislot.win。2026-12-04〜05 確認）', note: '公式の判別表ではありません' },
   { id: 'atDirect', label: 'AT直撃は本人の実践値（2026-12-04）', note: '公式・解析サイトの値ではありません。標本数は不明です' },
   { id: 'note', label: '当選pt台・BIG終了画面・AT終了画面は、推定設定ごとの集計（追試なし）から作りました', note: '設定4・5・6の区別はできません' },
   { id: 'hint', label: '示唆の倍率（弱・強）と項目の重みは、公開された確率ではなく仮の数字です（設定で変更可）', note: '「設定○以上」「否定」も確定扱いにしません（下限 ε）' },
@@ -70,6 +71,19 @@ export const MODE_PCT = Object.freeze({
   sana: Object.freeze([5.5, 6.3, 6.3, 9.4, 9.4, 10.9]),
   felicia: Object.freeze([5.5, 5.5, 7.8, 7.8, 10.9, 10.9]),
   kuroe: Object.freeze([3.1, 3.1, 3.5, 3.9, 4.7, 6.3]),
+});
+
+// ---- 3-5. 魔法少女モードの移行（AT非当選のボーナス終了時、%）（2026-12-05 追加）------
+// なな徹「AT非当選ボーナス終了時の振り分け ※いろはモードのみ」（ユーザーが画像で提供、同じ値をなな徹のページで確認）。
+// 「ボーナス（みたまボーナス/ビッグボーナス）終了時に いろはモードの場合はモード昇格抽選」＝ BIG・みたまのあとだけ（エピボは対象外）。
+// いろは以外のモードは次の AT終了まで続く。端数で合計が 99.9〜100.2% → 設定ごとに正規化する（MODE_BONUS_PROB）。
+export const MODE_BONUS_PCT = Object.freeze({
+  iroha: Object.freeze([77.7, 77.7, 74.2, 70.3, 66.4, 64.1]),
+  yachiyo: Object.freeze([4.7, 4.7, 4.7, 6.3, 6.3, 7.0]),
+  tsuruno: Object.freeze([3.9, 3.9, 5.5, 5.5, 7.0, 7.0]),
+  sana: Object.freeze([4.7, 4.7, 4.7, 6.3, 6.3, 7.0]),
+  felicia: Object.freeze([3.9, 3.9, 5.5, 5.5, 7.0, 7.0]),
+  kuroe: Object.freeze([5.1, 5.1, 5.5, 6.3, 7.0, 7.8]),
 });
 
 // ---- 5-6. AT直撃（本人の実践値。1/x、通常時Gあたり）-------------------------
@@ -189,6 +203,8 @@ export function empiricalProbs(table, groupsOfSetting, alpha = EMPIRICAL_DEFAULT
 export const EPISODE_PROB = normalizeBySetting(EPISODE_PCT);
 /** モード振り分け（設定ごとに正規化済み） */
 export const MODE_PROB = normalizeBySetting(MODE_PCT);
+/** AT非当選の BIG・みたま終了時の移行（いろはのときだけ。設定ごとに正規化済み） */
+export const MODE_BONUS_PROB = normalizeBySetting(MODE_BONUS_PCT);
 /** BIG終了画面の経験尤度（alpha＝0.5。重み w はかける前） */
 export const EMPIRICAL_BIG_END = empiricalProbs(NOTE_BIG_END, BIG_END_GROUPS_OF_SETTING);
 /** AT終了画面の経験尤度（alpha＝0.5。重み w はかける前） */

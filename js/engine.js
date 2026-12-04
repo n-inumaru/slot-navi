@@ -9,7 +9,7 @@
 
 import {
   SPEC_VERSION, PAYOUT, BONUS_DENOM, AT_DENOM, CHERRY_WEAK_DENOM, SUIKA_CZ_PCT,
-  EPISODE_CHARAS, EPISODE_PROB, MITAMA_AT_PCT, MODE_PROB, CALC_DEFAULTS,
+  EPISODE_CHARAS, EPISODE_PROB, MITAMA_AT_PCT, MODE_PROB, MODE_BONUS_PROB, CALC_DEFAULTS,
 } from './spec.js';
 import {
   eventOptions, bigEndVector, atEndVector, plateVector, cardVector, charaIntroVector, storyVector,
@@ -39,7 +39,7 @@ export const ITEM_DEFS = Object.freeze([
   { id: 'pt', label: '当選pt台（集計・重み0.5）', group: 'provisional' },
 ].map((d) => Object.freeze(d)));
 
-const AT_FIRST_TRIGGERS = ['bonus', 'cz', 'direct'];
+const AT_FIRST_TRIGGERS = ['bonus', 'direct'];
 const EARLY_PT = [100, 200];
 const LATE_PT = [300, 400, 500, 600, 700, 800];
 
@@ -145,7 +145,7 @@ export function sumNormalGLog(log = [], currentG = 0) {
   return s + (Number.isFinite(currentG) && currentG > 0 ? Math.floor(currentG) : 0);
 }
 
-/** 台の当たりの回数（ボーナス＝BIG・みたま・エピボ＋補正。AT＝ボーナス経由・CZ経由・直撃＋補正。引き戻しは数えない） */
+/** 台の当たりの回数（ボーナス＝BIG・みたま・エピボ＋補正。AT＝ボーナス経由・直撃＋補正。引き戻しは数えない） */
 export function countFirstHits(machine) {
   const hits = arr(machine?.hits);
   const ats = arr(machine?.ats);
@@ -161,40 +161,87 @@ export function countFirstHits(machine) {
 }
 
 const CONF_ORDER = { high: 3, mid: 2, low: 1 };
+/** モードの移行抽選がある当たり（AT非当選の BIG・みたまの終了時。エピボは対象外。なな徹） */
+const MODE_DRAW_KINDS = ['big', 'mitama'];
 
 /**
- * 推定モードのうち、計算に数えるもの（2026-12-05。区間＝ボーナス間になったので）。
- * 仕様（ユーザー説明・なな徹）：AT終了時・有利区間移行時に振り分け（第3-5章の表）。いろはのあいだは AT非当選のボーナスごとに
- * 移行抽選があり、いろは以外に移ったら次の AT終了まで同じモード。
- * → AT間（periodSegments）ごとに、いろは以外の推定が出るまでは区間ごとに1回（それぞれ別の抽選）。
- *   いろは以外が出たら、その区間から AT間の終わりまでは同じ抽選の結果なので1回だけ（自信度の一番高い推定。同じなら早い区間）。
- *   ボーナスごとの移行抽選の振り分けは公開されていないので、第3-5章の表で近似する。
- * @returns {{used: object[], merged: number}} used＝数える区間、merged＝同じモードの続きとしてまとめた（数えなかった）区間の数
+ * 推定モードのうち、計算に数えるもの（2026-12-05。区間＝ボーナス間）。
+ * 仕様（ユーザー説明・なな徹）：
+ *   - AT終了時・有利区間移行時に振り分け（第3-5章の表 MODE_PROB）。
+ *   - いろはのあいだは、AT非当選の BIG・みたまの終了時に移行抽選（MODE_BONUS_PROB）。エピボのあとは抽選なし（同じモードのまま）。
+ *   - いろは以外に移ったら、次の AT終了まで同じモード。
+ * 数え方（AT間＝periodSegments ごと）：
+ *   - 同じ抽選の結果を見ている推定は1回にまとめる（自信度の一番高い推定。同じなら早い区間）。
+ *     同じ抽選＝あいだに BIG・みたまがない区間どうし、または いろは以外が出たあとの区間（AT間の終わりまで）。
+ *   - それぞれの観測について、どこから何回の移行抽選を経たか（from・draws）を返す。engine が設定ごとの確率に直す（modeDistribution）。
+ *     from＝'start'（AT間の始まりの振り分けから）／'iroha'（前に数えた いろはの推定から）。draws＝あいだの BIG・みたまの数。
+ * @returns {{used: {period: object, from: 'start'|'iroha', draws: number}[], merged: number}}
+ *   used＝数える観測、merged＝同じ抽選の結果としてまとめた（数えなかった）区間の数
  */
 export function modeObservations(machine) {
   const periods = arr(machine?.periods);
+  const hits = arr(machine?.hits);
   const segs = periodSegments(machine);
   const used = [];
   let merged = 0;
-  let group = null; // いろは以外の推定が出たあとの区間（推定あり）
   let seg = -1;
+  let draw = 0; // AT間の始まりから数えた移行抽選の回数
+  let group = null; // { items: 区間[], draw, sticky（いろは以外が出た）, from, draws }
+  let lastIroha = null; // この AT間で最後に数えた いろはの観測の抽選の位置
   const flush = () => {
     if (!group) return;
-    const best = group.reduce((a, b) => ((CONF_ORDER[b.mode?.conf] ?? 0) > (CONF_ORDER[a.mode?.conf] ?? 0) ? b : a));
-    used.push(best);
-    merged += group.length - 1;
+    const best = group.items.reduce((a, b) => ((CONF_ORDER[b.mode?.conf] ?? 0) > (CONF_ORDER[a.mode?.conf] ?? 0) ? b : a));
+    used.push({ period: best, from: group.from, draws: group.draws });
+    merged += group.items.length - 1;
+    if (best.mode.m === 'iroha') lastIroha = group.draw;
     group = null;
   };
   periods.forEach((p, i) => {
-    if (segs[i].segment !== seg) { flush(); seg = segs[i].segment; }
+    if (segs[i].segment !== seg) {
+      flush();
+      seg = segs[i].segment; draw = 0; lastIroha = null;
+    } else {
+      // 前の区間の BIG・みたま（同じ AT間なので AT非当選）の数だけ、移行抽選があった
+      const prevId = periods[i - 1]?.id;
+      const n = hits.filter((h) => h?.periodId === prevId && MODE_DRAW_KINDS.includes(h.kind)).length;
+      if (n > 0) {
+        draw += n;
+        if (group && !group.sticky) flush(); // いろはの観測は、次の抽選で別の観測になる
+      }
+    }
     const m = p?.mode?.m;
     if (!m || !(m === 'notIroha' || MODE_PROB[m])) return; // 不明・知らない値は数えない
-    if (group) group.push(p);
-    else if (m === 'iroha') used.push(p);
-    else group = [p];
+    if (!group) {
+      group = lastIroha === null
+        ? { items: [], draw, sticky: false, from: 'start', draws: draw }
+        : { items: [], draw, sticky: false, from: 'iroha', draws: draw - lastIroha };
+    }
+    group.items.push(p);
+    if (m !== 'iroha') group.sticky = true;
   });
   flush();
   return { used, merged };
+}
+
+/**
+ * 推定モードの観測1回の、設定ごとの確率 q_s(m)（m は MODE_IDS のうち unknown 以外）。
+ * 出発の分布 d（from＝'start' なら AT間の始まりの振り分け MODE_PROB、'iroha' なら いろは）から、
+ * いろはのときだけ移行抽選 b（MODE_BONUS_PROB）を draws 回：
+ *   P(いろは) ＝ d_いろは × b_いろは^n、P(m) ＝ d_m ＋ d_いろは × b_m × (1 − b_いろは^n) ／ (1 − b_いろは)。いろは以外＝1 − P(いろは)
+ * @returns {number[]} 設定1〜6
+ */
+export function modeDistribution(m, from = 'start', draws = 0) {
+  const n = Math.max(0, Math.floor(draws) || 0);
+  return [0, 1, 2, 3, 4, 5].map((s) => {
+    const dI = from === 'iroha' ? 1 : MODE_PROB.iroha[s];
+    const bI = MODE_BONUS_PROB.iroha[s];
+    const stay = bI ** n;
+    const pIroha = dI * stay;
+    if (m === 'iroha') return pIroha;
+    if (m === 'notIroha') return 1 - pIroha;
+    const dM = from === 'iroha' ? 0 : MODE_PROB[m][s];
+    return dM + dI * MODE_BONUS_PROB[m][s] * (n === 0 ? 0 : (1 - stay) / (1 - bI));
+  });
 }
 
 // ---- 項目ごとの対数尤度 --------------------------------------------------------
@@ -342,9 +389,8 @@ export function buildItems(machine, settings, warnings = []) {
     it.weight = W.mode;
     const ll = zeros6();
     const counted = modeObservations(machine);
-    for (const p of counted.used) {
-      const m = p.mode.m;
-      const q = m === 'notIroha' ? MODE_PROB.iroha.map((x) => 1 - x) : MODE_PROB[m];
+    for (const { period: p, from, draws } of counted.used) {
+      const q = modeDistribution(p.mode.m, from, draws);
       const c = settings.modeConf[p.mode.conf] ?? settings.modeConf.low;
       const qbar = q.reduce((a, b) => a + b, 0) / 6;
       for (let s = 0; s < 6; s++) ll[s] += Math.log(c * q[s] + (1 - c) * qbar);

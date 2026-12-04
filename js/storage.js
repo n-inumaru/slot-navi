@@ -27,8 +27,11 @@ export const READABLE_FORMATS = Object.freeze([1, 2]);
 // ---- 選択肢（データの値）----------------------------------------------------
 export const HIT_KINDS = Object.freeze(['big', 'mitama', 'epi', 'atDirect']);
 export const BONUS_KINDS = Object.freeze(['big', 'mitama', 'epi']);
-/** AT の契機。cz は前の版（format 1）で作った記録の読み込み用（CZ はボーナスにつながるので、新しくは作らない。2026-12-05 ユーザー指摘） */
-export const AT_TRIGGERS = Object.freeze(['bonus', 'cz', 'direct', 'return']);
+/**
+ * AT の契機。CZ経由の AT は存在しない（CZ で当たるのはボーナス。2026-12-05 ユーザー指摘）ので、
+ * 前の版の 'cz' の記録は読み込むときに外す（sanitize）。
+ */
+export const AT_TRIGGERS = Object.freeze(['bonus', 'direct', 'return']);
 /** 当たりの当選契機：規定pt到達／CZ（マギアチャレンジ）／強チェリー／チャンス目（2026-12-05 追加） */
 export const VIA_IDS = Object.freeze(['pt', 'cz', 'strongCherry', 'chance']);
 /** 規定ptに届く前に当たった契機（pt はそのときのpt台） */
@@ -146,7 +149,7 @@ export function removeHit(machine, hitId) {
 }
 
 /** AT の記録を1件作る */
-export function createAt({ id, trigger = 'cz', hitId = null } = {}) {
+export function createAt({ id, trigger = 'return', hitId = null } = {}) {
   return { id, trigger, hitId, endScreen: null, plate: null, stories: [], cards: [], charaIntro: [] };
 }
 
@@ -361,6 +364,7 @@ export function sanitizeMachine(raw, index = 0, warnings = [], now = new Date(),
   const ats = [];
   const aIds = new Set();
   for (const [i, ra] of (Array.isArray(raw.ats) ? raw.ats : []).slice(0, LIMIT.items).entries()) {
+    if (isObj(ra) && ra.trigger === 'cz') { w(`ats[${i}] を外しました（CZ経由の AT はないため）`); continue; }
     if (!isObj(ra) || !AT_TRIGGERS.includes(ra.trigger)) { w(`ats[${i}] を外しました（契機が不明）`); continue; }
     const at = {
       id: uniqueId(ra.id, 'a', aIds, ats),

@@ -2,7 +2,7 @@
 // 詳細シート：STORYの順（途中まで可・複数回）・エンディングのカード（複数枚）・AT終了画面・ユニバプレート・STORYキャラ紹介（⑤〜⑨）
 // 入れた内容は押すたびに保存する（ホールで、シートを閉じてしまっても消えないように）。計算は engine.js（示唆込みの列）。
 // AT の契機：ボーナス経由・直撃は当たりの記録から自動（syncAtRecords）。引き戻しはここで追加（初当たりに数えない）。
-// CZ はボーナスにつながるので、CZ経由の AT は新しく作らない（前の版の記録は「CZ経由（旧い記録）」として残す。2026-12-05）。
+// CZ で当たるのはボーナスなので、CZ経由の AT はない（前の版の記録は読み込むときに外す。2026-12-05 ユーザー指摘）。
 
 import { AT_END_SCREENS, PLATES, CARDS, CHARA_INTROS, storyInfo, eventOptions } from './events.js';
 import { createAt, nextId } from './storage.js';

@@ -143,7 +143,7 @@ test('保存できない・読めない store でも落ちない', () => {
 
 test('sanitize：どんな値でも落ちず、使えるデータを返す', () => {
   const junk = [undefined, null, 0, 'x', [], {}, { machines: 'x' }, { machines: [null, 1, 'a', []] }, { settings: [], machines: [{}] },
-    { machines: [{ obs: null, periods: [null, { suika: -5, suikaCz: 'abc' }], hits: [{ kind: 'nope' }, null, { kind: 'big', detail: 'x', pt: 123 }], ats: [{ trigger: 'x' }, { trigger: 'cz', stories: 'x', cards: [1, 'bad'], charaIntro: ['9', 10] }] }] }];
+    { machines: [{ obs: null, periods: [null, { suika: -5, suikaCz: 'abc' }], hits: [{ kind: 'nope' }, null, { kind: 'big', detail: 'x', pt: 123 }], ats: [{ trigger: 'x' }, { trigger: 'cz' }, { trigger: 'return', stories: 'x', cards: [1, 'bad'], charaIntro: ['9', 10] }] }] }];
   for (const raw of junk) {
     const { data } = sanitize(raw, NOW);
     assert.equal(data.format, 2);
@@ -248,10 +248,10 @@ test('syncAtRecords：AT直撃・AT当選ありのボーナスに AT 記録を�
     createHit({ id: 'h2', kind: 'mitama', at: false, periodId: 'p1' }),
     createHit({ id: 'h3', kind: 'atDirect', at: true, periodId: 'p1' }),
   ];
-  m.ats = [createAt({ id: 'a1', trigger: 'cz' })];
+  m.ats = [createAt({ id: 'a1', trigger: 'return' })];
   const r1 = syncAtRecords(m);
   assert.equal(r1.created.length, 2);
-  assert.deepEqual(r1.machine.ats.map((a) => [a.trigger, a.hitId]), [['cz', null], ['bonus', 'h1'], ['direct', 'h3']]);
+  assert.deepEqual(r1.machine.ats.map((a) => [a.trigger, a.hitId]), [['return', null], ['bonus', 'h1'], ['direct', 'h3']]);
   assert.equal(m.ats.length, 1, '元の台は変わらない');
   const again = syncAtRecords(r1.machine);
   assert.equal(again.created.length + again.removed.length, 0, '2回目は何もしない');
@@ -296,20 +296,20 @@ function format1Data() {
   };
 }
 
-test('format 1（前の版）を読み込める：区間2以降に afterAt、当たりに via、CZ経由の AT は残す', () => {
+test('format 1（前の版）を読み込める：区間2以降に afterAt、当たりに via。CZ経由の AT は外す（CZ経由の AT はない）', () => {
   const store = memoryStore({ [STORAGE_KEY]: JSON.stringify(format1Data()) });
   const r = loadData(store, NOW);
-  assert.equal(r.status, 'loaded');
-  assert.deepEqual(r.warnings, []);
+  assert.equal(r.status, 'repaired');
+  assert.deepEqual(r.warnings, ['machines[0].ats[0] を外しました（CZ経由の AT はないため）']);
   assert.equal(r.data.format, 2);
   const m = r.data.machines[0];
   assert.deepEqual(m.periods.map((p) => [p.id, p.afterAt, p.morning]), [['p1', false, true], ['p2', true, false]]);
   assert.deepEqual(m.hits.map((h) => [h.id, h.via]), [['h1', 'pt'], ['h2', null]], 'pt台があれば規定pt、なければ不明');
-  assert.deepEqual(m.ats.map((a) => [a.trigger, a.stories]), [['cz', [[5, 4]]]]);
-  // 計算：区間1・2は別の AT間（旧い区間は AT終了ごと）なので、さな・やちよは両方数える。AT初当たりに CZ経由を数える
+  assert.deepEqual(m.ats, []);
+  // 計算：区間1・2は別の AT間（旧い区間は AT終了ごと）なので、さな・やちよは両方数える。CZ経由の AT は AT初当たりに入らない
   const res = computeResult(m, r.data.settings);
   assert.equal(res.items.find((it) => it.id === 'mode').count, 2);
-  assert.equal(res.items.find((it) => it.id === 'at').detail.k, 1);
+  assert.equal(res.items.find((it) => it.id === 'at').detail.k, 0);
   // 書き出し・読み込みは format 2 で、もう直すところがない
   const again = importBackup(exportBackup(r.data, NOW).text, NOW);
   assert.equal(again.ok, true);
@@ -391,4 +391,25 @@ test('AT記録の自動作成：ボーナスで AT当選あり → 契機＝ボ�
   assert.deepEqual(r.machine.ats.map((a) => [a.id, a.trigger, a.hitId]), [['a1', 'return', null], ['a2', 'bonus', 'h1']]);
   const c = computeResult(r.machine, defaultSettings()).items.find((it) => it.id === 'at').detail;
   assert.equal(c.recorded, 1, '引き戻しは AT初当たりに数えない');
+});
+
+test('CZ経由の AT（0.3.0 までの記録）は読み込むときに外す。ほかの AT・当選契機の CZ は残す（2026-12-05 ユーザー指摘）', () => {
+  const d = sampleData();
+  const m = d.machines[0];
+  m.hits = [createHit({ id: 'h1', kind: 'big', pt: 300, via: 'cz', at: true, periodId: 'p1' })];
+  m.ats = [
+    { ...createAt({ id: 'a1', trigger: 'bonus', hitId: 'h1' }), cards: ['card-fukurou'] },
+    { ...createAt({ id: 'a2', trigger: 'return' }), trigger: 'cz', stories: [[5, 4]] },
+    createAt({ id: 'a3', trigger: 'return' }),
+  ];
+  const store = memoryStore({ [STORAGE_KEY]: JSON.stringify(d) });
+  const r = loadData(store, NOW);
+  assert.equal(r.status, 'repaired');
+  assert.ok(r.warnings.includes('machines[0].ats[1] を外しました（CZ経由の AT はないため）'));
+  const got = r.data.machines[0];
+  assert.deepEqual(got.ats.map((a) => [a.id, a.trigger]), [['a1', 'bonus'], ['a3', 'return']]);
+  assert.equal(got.hits[0].via, 'cz', 'CZ で当たったボーナス（当選契機）はそのまま');
+  assert.equal(createAt({ id: 'x' }).trigger, 'return', '既定は引き戻し');
+  // もう一度読んでも直すところはない
+  assert.deepEqual(sanitize(r.data, NOW).warnings, []);
 });

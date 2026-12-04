@@ -1,6 +1,6 @@
 {
   "name": "slot-navi",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "description": "ナビレコ：スマスロ マギアレコードの設定判別（ベイズ更新）PWA",
   "type": "module",

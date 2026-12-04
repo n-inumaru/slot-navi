@@ -3,11 +3,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   computeResult, buildItems, logSumExp, normalizeLog, normalizePrior, binomialLogLik, summarize,
-  countFirstHits, observedDenominator, sumNormalGLog, ITEM_DEFS, modeObservations,
+  countFirstHits, observedDenominator, sumNormalGLog, ITEM_DEFS, modeObservations, modeDistribution,
 } from '../js/engine.js';
 import { createMachine, defaultSettings, sanitizeSettings } from '../js/storage.js';
 import {
-  PAYOUT, BONUS_DENOM, AT_DENOM, CHERRY_WEAK_DENOM, SUIKA_CZ_PCT, COMMON_DENOM, EPISODE_PROB, MODE_PROB, MITAMA_AT_PCT,
+  PAYOUT, BONUS_DENOM, AT_DENOM, CHERRY_WEAK_DENOM, SUIKA_CZ_PCT, COMMON_DENOM, EPISODE_PROB, MODE_PROB, MODE_BONUS_PROB, MITAMA_AT_PCT,
 } from '../js/spec.js';
 
 const EPS = 0.02;
@@ -73,7 +73,7 @@ test('事後確率の合計が1。N が大きくても NaN・Infinity が出な�
       ...Array.from({ length: 300 }, (_, i) => ({ id: `h${i + 1}`, kind: 'big', pt: 100, at: false, periodId: 'p1', detail: { endScreen: 'big-kyubey-small' } })),
       { id: 'h999', kind: 'atDirect', pt: null, at: true, periodId: null, detail: {} },
     ],
-    ats: Array.from({ length: 300 }, (_, i) => ({ id: `a${i + 1}`, trigger: 'cz', hitId: null, endScreen: 'at-madoka-iroha', plate: 'bronze', stories: [[5, 4, 3, 2, 1]], cards: ['witch-sekichugyo', 'witch-furiko'], charaIntro: [9] })),
+    ats: Array.from({ length: 300 }, (_, i) => ({ id: `a${i + 1}`, trigger: 'bonus', hitId: null, endScreen: 'at-madoka-iroha', plate: 'bronze', stories: [[5, 4, 3, 2, 1]], cards: ['witch-sekichugyo', 'witch-furiko'], charaIntro: [9] })),
   });
   assertAllFinite(computeResult(m, settings()));
   // 「設定6確定」と「設定6否定」が何百回もぶつかっても NaN にならない
@@ -138,7 +138,7 @@ test('示唆：「設定6確定」でも他の設定は0にならず ε 由来�
   close(p[5], 1 / (5 * EPS + 1));
   closeVec(r.columns.number.posterior, UNIFORM, 1e-12); // 「数字のみ」には入らない
 
-  const deny2 = machine({ ats: [{ id: 'a1', trigger: 'cz', hitId: null, endScreen: null, plate: null, stories: [], cards: ['witch-sekichugyo'], charaIntro: [] }] });
+  const deny2 = machine({ ats: [{ id: 'a1', trigger: 'return', hitId: null, endScreen: null, plate: null, stories: [], cards: ['witch-sekichugyo'], charaIntro: [] }] });
   const q = computeResult(deny2, settings()).columns.hint.posterior;
   const others = [0, 2, 3, 4, 5].map((i) => q[i]);
   assert.ok(others.every((x) => Math.abs(x - others[0]) < 1e-12), '設定2以外は同じ');
@@ -166,7 +166,7 @@ test('「数字のみ」の列には、示唆・AT直撃・当選pt が入らな
 });
 
 test('STORY の接頭辞は engine でも平均として入る', () => {
-  const m = machine({ ats: [{ id: 'a1', trigger: 'cz', hitId: null, endScreen: null, plate: null, stories: [[5, 4, 3]], cards: [], charaIntro: [] }] });
+  const m = machine({ ats: [{ id: 'a1', trigger: 'return', hitId: null, endScreen: null, plate: null, stories: [[5, 4, 3]], cards: [], charaIntro: [] }] });
   const r = computeResult(m, settings());
   // 5→4→3→1→2（設定1否定＋高設定示唆＝強2）と 5→4→3→2→1（設定5以上）の平均
   closeVec(item(r, 'story').logLik, [EPS, 0.51, 0.51, 1.01, 1.5, 1.5].map(Math.log));
@@ -250,7 +250,7 @@ test('AT直撃：通常時G未入力なら入らない。朝一区間は既定�
 test('経験尤度：w=0 なら BIG・AT終了画面は影響なし', () => {
   const m = machine({
     hits: [{ id: 'h1', kind: 'big', pt: null, at: false, periodId: 'p1', detail: { endScreen: 'big-default' } }],
-    ats: [{ id: 'a1', trigger: 'cz', hitId: null, endScreen: 'at-magius', plate: null, stories: [], cards: [], charaIntro: [] }],
+    ats: [{ id: 'a1', trigger: 'return', hitId: null, endScreen: 'at-magius', plate: null, stories: [], cards: [], charaIntro: [] }],
   });
   closeVec(computeResult(m, settings({ empirical: { w: 0, alpha: 0.5 } })).columns.hint.posterior, UNIFORM, 1e-12);
   const r = computeResult(m, settings());
@@ -279,11 +279,11 @@ test('ボーナス・ATの数え方：AT直撃はボーナスに入れない。�
       { id: 'h3', kind: 'epi', pt: null, at: false, periodId: 'p1', detail: {} },
       { id: 'h4', kind: 'atDirect', pt: null, at: true, periodId: 'p1', detail: {} },
     ],
-    ats: ['bonus', 'direct', 'cz', 'return'].map((t, i) => ({ id: `a${i + 1}`, trigger: t, hitId: null, endScreen: null, plate: null, stories: [], cards: [], charaIntro: [] })),
+    ats: ['bonus', 'direct', 'return'].map((t, i) => ({ id: `a${i + 1}`, trigger: t, hitId: null, endScreen: null, plate: null, stories: [], cards: [], charaIntro: [] })),
   });
   const c = countFirstHits(m);
   assert.equal(c.bonus, 5);
-  assert.equal(c.at, 4);
+  assert.equal(c.at, 3, 'ボーナス経由・直撃・補正1（引き戻しは数えない）');
   const r = computeResult(m, settings());
   closeVec(item(r, 'bonus').logLik, binomialLogLik(5, 3000, BONUS_DENOM.map((x) => 1 / x)).map((x) => 0.7 * x));
   assert.equal(item(computeResult(m, settings({ firstHitUse: 'bonus' })), 'at').used, false);
@@ -377,23 +377,63 @@ test('推定モード：区間（ボーナス間）ごとに入れても、い�
   ];
   const m = machine({ periods, hits });
   const obs = modeObservations(m);
-  assert.deepEqual(obs.used.map((p) => p.id), ['p1', 'p2', 'p4', 'p6'], 'いろは2回（別の抽選）・さなは自信度の高い p4 の1回・次の AT間のさな');
+  assert.deepEqual(obs.used.map((o) => [o.period.id, o.from, o.draws]), [
+    ['p1', 'start', 0], // AT間の始まりの振り分け
+    ['p2', 'iroha', 1], // いろはから BIG のあとの移行抽選1回
+    ['p4', 'iroha', 1], // さなは自信度の高い p4 の1回（p3 と同じ抽選の結果）
+    ['p6', 'start', 1], // 次の AT間：p5 は不明、BIG のあとの抽選を1回経て さな
+  ]);
   assert.equal(obs.merged, 1);
   const st = settings();
   const r = computeResult(m, st);
   assert.equal(item(r, 'mode').count, 4);
   assert.deepEqual(item(r, 'mode').detail, { n: 4, merged: 1 });
-  const L = (mode, conf) => {
-    const q = MODE_PROB[mode];
+  const L = (q, conf) => {
     const c = st.modeConf[conf];
     return q.map((x) => Math.log(c * x + (1 - c) * (sum(q) / 6)));
   };
-  const expect = [L('iroha', 'low'), L('iroha', 'mid'), L('sana', 'high'), L('sana', 'mid')].reduce((a, v) => a.map((x, i) => x + v[i]), [0, 0, 0, 0, 0, 0]);
+  const sanaAfter1 = MODE_PROB.sana.map((a, s) => a + MODE_PROB.iroha[s] * MODE_BONUS_PROB.sana[s]);
+  const expect = [L(MODE_PROB.iroha, 'low'), L(MODE_BONUS_PROB.iroha, 'mid'), L(MODE_BONUS_PROB.sana, 'high'), L(sanaAfter1, 'mid')]
+    .reduce((a, v) => a.map((x, i) => x + v[i]), [0, 0, 0, 0, 0, 0]);
   closeVec(item(r, 'mode').logLik, expect);
   // AT当選がなければ、さなは p3〜p6 で1回だけ
   const noAt = machine({ periods, hits: hits.map((h) => ({ ...h, at: false })) });
-  assert.deepEqual(modeObservations(noAt).used.map((p) => p.id), ['p1', 'p2', 'p4']);
+  assert.deepEqual(modeObservations(noAt).used.map((o) => o.period.id), ['p1', 'p2', 'p4']);
   assert.equal(modeObservations(noAt).merged, 2);
+});
+
+test('推定モード：移行抽選は BIG・みたまのあとだけ（エピボのあとは同じ抽選の結果としてまとめる）', () => {
+  const per = (id, m, conf = 'low') => ({ id, morning: id === 'p1', mode: { m, conf }, suika: 0, suikaCz: 0, afterAt: false });
+  const hit = (id, kind, periodId) => ({ id, kind, pt: 200, via: 'pt', at: false, periodId, detail: {} });
+  // いろは（低）→ エピボ → いろは（高）：同じ抽選なので1回（自信度の高い p2）
+  const a = modeObservations(machine({ periods: [per('p1', 'iroha'), per('p2', 'iroha', 'high')], hits: [hit('h1', 'epi', 'p1')] }));
+  assert.deepEqual(a.used.map((o) => [o.period.id, o.from, o.draws]), [['p2', 'start', 0]]);
+  assert.equal(a.merged, 1);
+  // みたまのあとは別の抽選
+  const b = modeObservations(machine({ periods: [per('p1', 'iroha'), per('p2', 'iroha', 'high')], hits: [hit('h1', 'mitama', 'p1')] }));
+  assert.deepEqual(b.used.map((o) => [o.period.id, o.from, o.draws]), [['p1', 'start', 0], ['p2', 'iroha', 1]]);
+  // 入れなかった区間をはさむ：いろは → BIG →（不明）→ みたま → 黒江 は、いろはから抽選2回
+  const c = modeObservations(machine({
+    periods: [per('p1', 'iroha'), per('p2', 'unknown'), per('p3', 'kuroe')],
+    hits: [hit('h1', 'big', 'p1'), hit('h2', 'mitama', 'p2')],
+  }));
+  assert.deepEqual(c.used.map((o) => [o.period.id, o.from, o.draws]), [['p1', 'start', 0], ['p3', 'iroha', 2]]);
+});
+
+test('modeDistribution：AT間の始まりの振り分けから、いろはのときだけ移行抽選を重ねる', () => {
+  closeVec(modeDistribution('kuroe', 'start', 0), MODE_PROB.kuroe, 1e-15);
+  closeVec(modeDistribution('iroha', 'iroha', 1), MODE_BONUS_PROB.iroha, 1e-15);
+  closeVec(modeDistribution('sana', 'iroha', 1), MODE_BONUS_PROB.sana, 1e-15);
+  // いろは → 抽選2回で黒江：1回目で黒江、または1回目いろは・2回目で黒江
+  closeVec(modeDistribution('kuroe', 'iroha', 2), MODE_BONUS_PROB.kuroe.map((k, s) => k + MODE_BONUS_PROB.iroha[s] * k), 1e-15);
+  // 始まり（不明）→ 抽選1回でいろは：両方いろは
+  closeVec(modeDistribution('iroha', 'start', 1), MODE_PROB.iroha.map((a, s) => a * MODE_BONUS_PROB.iroha[s]), 1e-15);
+  // 「いろは以外」は 1 − いろは。どの観測でも、全モードの合計は1
+  for (const [from, n] of [['start', 0], ['start', 3], ['iroha', 1], ['iroha', 4]]) {
+    closeVec(modeDistribution('notIroha', from, n), modeDistribution('iroha', from, n).map((x) => 1 - x), 1e-15);
+    const total = ['iroha', 'yachiyo', 'tsuruno', 'sana', 'felicia', 'kuroe'].map((mm) => modeDistribution(mm, from, n));
+    closeVec(total.reduce((acc, v) => acc.map((x, i) => x + v[i])), [1, 1, 1, 1, 1, 1], 1e-12);
+  }
 });
 
 test('当選契機：CZ・強チェリー・チャンス目の当たりは、そのときの pt台が300〜800なら「100〜299pt台ではなかった」として数える', () => {

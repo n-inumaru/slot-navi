@@ -2,7 +2,7 @@
 
 export const KIND_LABELS = Object.freeze({ big: 'BIG', mitama: 'みたま', epi: 'エピボ', atDirect: 'AT直撃' });
 /** AT の契機。cz は前の版の記録だけ（CZ はボーナスにつながる。2026-12-05） */
-export const TRIGGER_LABELS = Object.freeze({ bonus: 'ボーナス経由', cz: 'CZ経由（旧い記録）', direct: 'AT直撃', return: '引き戻し' });
+export const TRIGGER_LABELS = Object.freeze({ bonus: 'ボーナス経由', direct: 'AT直撃', return: '引き戻し' });
 /** 当たりの当選契機 */
 export const VIA_LABELS = Object.freeze({ pt: '規定pt', cz: 'CZ', strongCherry: '強チェリー', chance: 'チャンス目' });
 export const MODE_LABELS = Object.freeze({
